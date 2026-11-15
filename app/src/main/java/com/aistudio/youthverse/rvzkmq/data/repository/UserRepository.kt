@@ -166,6 +166,8 @@ class UserRepository(
                     "provider" to resolvedProvider,
                     "role" to "USER", // Rules mandate role == 'USER' on client create
                     "preferredLanguage" to initialLang,
+                    "coinBalance" to 0L,
+                    "accountStatus" to "ACTIVE",
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -189,7 +191,9 @@ class UserRepository(
                         photoUrl = initialPhoto,
                         provider = resolvedProvider,
                         role = "USER",
-                        preferredLanguage = initialLang
+                        preferredLanguage = initialLang,
+                        coinBalance = 0L,
+                        accountStatus = "ACTIVE"
                     )
                 )
             }
@@ -221,6 +225,8 @@ class UserRepository(
             provider = runCatching { snapshot.getString("provider") }.getOrNull().orEmpty(),
             role = runCatching { snapshot.getString("role") }.getOrNull().orEmpty().ifBlank { "USER" },
             preferredLanguage = runCatching { snapshot.getString("preferredLanguage") }.getOrNull().orEmpty(),
+            coinBalance = runCatching { snapshot.getLong("coinBalance") }.getOrNull() ?: 0L,
+            accountStatus = runCatching { snapshot.getString("accountStatus") }.getOrNull().orEmpty().ifBlank { "ACTIVE" },
             createdAt = runCatching { snapshot.getTimestamp("createdAt") }.getOrNull(),
             updatedAt = runCatching { snapshot.getTimestamp("updatedAt") }.getOrNull()
         )

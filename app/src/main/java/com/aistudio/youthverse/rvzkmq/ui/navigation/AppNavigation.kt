@@ -8,19 +8,23 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.MonetizationOn
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import com.aistudio.youthverse.rvzkmq.data.repository.AdminRepository
+import com.aistudio.youthverse.rvzkmq.data.repository.CoinsRepository
 import com.aistudio.youthverse.rvzkmq.data.repository.ContentRepository
 import com.aistudio.youthverse.rvzkmq.data.repository.LibraryRepository
 import com.aistudio.youthverse.rvzkmq.data.repository.SocialRepository
 import com.aistudio.youthverse.rvzkmq.data.repository.UserRepository
+import com.aistudio.youthverse.rvzkmq.data.role.RoleState
 import com.aistudio.youthverse.rvzkmq.ui.admin.AdminChapterEditScreen
 import com.aistudio.youthverse.rvzkmq.ui.admin.AdminContentEditScreen
 import com.aistudio.youthverse.rvzkmq.ui.admin.AdminDashboardScreen
+import com.aistudio.youthverse.rvzkmq.ui.coins.CoinsScreen
 import com.aistudio.youthverse.rvzkmq.ui.detail.ContentDetailScreen
 import com.aistudio.youthverse.rvzkmq.ui.explore.ExploreScreen
 import com.aistudio.youthverse.rvzkmq.ui.home.HomeScreen
@@ -38,6 +42,7 @@ sealed class Screen(val route: String) {
     object Home : Screen("home")
     object Explore : Screen("explore")
     object Library : Screen("library")
+    object Coins : Screen("coins")
     object Profile : Screen("profile")
     object Search : Screen("search")
     data class ContentDetail(val contentId: String) : Screen("detail/$contentId")
@@ -58,9 +63,27 @@ fun MainAppNavigation(
     onThemeChange: (AppThemeMode) -> Unit,
     onSignOut: () -> Unit,
     authNotice: String? = null,
-    onDismissAuthNotice: () -> Unit = {}
+    onDismissAuthNotice: () -> Unit = {},
+    coinsRepository: CoinsRepository? = null,
+    adminRepository: AdminRepository? = null,
+    roleState: RoleState = RoleState.Loading,
+    isVerifyingRole: Boolean = false,
+    isBootstrapping: Boolean = false,
+    onSwitchToAdminMode: () -> Unit = {},
+    onBootstrapInitialAdmin: () -> Unit = {},
+    externalBackStack: List<Screen>? = null,
+    onBackStackChange: ((List<Screen>) -> Unit)? = null
 ) {
-    var backStack by remember { mutableStateOf(listOf<Screen>(Screen.Home)) }
+    var internalBackStack by remember { mutableStateOf(listOf<Screen>(Screen.Home)) }
+    val backStack = externalBackStack ?: internalBackStack
+    fun updateBackStack(next: List<Screen>) {
+        if (onBackStackChange != null) {
+            onBackStackChange(next)
+        } else {
+            internalBackStack = next
+        }
+    }
+
     val currentScreen = backStack.lastOrNull() ?: Screen.Home
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -74,17 +97,17 @@ fun MainAppNavigation(
     }
 
     fun navigateTo(screen: Screen) {
-        backStack = backStack + screen
+        updateBackStack(backStack + screen)
     }
 
     fun navigateBack() {
         if (backStack.size > 1) {
-            backStack = backStack.dropLast(1)
+            updateBackStack(backStack.dropLast(1))
         }
     }
 
     fun switchTab(screen: Screen) {
-        backStack = listOf(screen)
+        updateBackStack(listOf(screen))
     }
 
     fun openReaderForContent(contentId: String, chapterId: String) {
@@ -116,7 +139,13 @@ fun MainAppNavigation(
         navigateBack()
     }
 
-    val isBottomBarVisible = currentScreen in listOf(Screen.Home, Screen.Explore, Screen.Library, Screen.Profile)
+    val isBottomBarVisible = currentScreen in listOf(
+        Screen.Home,
+        Screen.Explore,
+        Screen.Library,
+        Screen.Coins,
+        Screen.Profile
+    )
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -137,7 +166,7 @@ fun MainAppNavigation(
                         selected = currentScreen == Screen.Home,
                         onClick = { switchTab(Screen.Home) },
                         icon = { Icon(Icons.Default.Home, contentDescription = "Home") },
-                        label = { Text("Home") },
+                        label = { Text("Home", maxLines = 1) },
                         colors = navItemColors,
                         modifier = Modifier.testTag("nav_item_home")
                     )
@@ -145,7 +174,7 @@ fun MainAppNavigation(
                         selected = currentScreen == Screen.Explore,
                         onClick = { switchTab(Screen.Explore) },
                         icon = { Icon(Icons.Default.Explore, contentDescription = "Explore") },
-                        label = { Text("Explore") },
+                        label = { Text("Explore", maxLines = 1) },
                         colors = navItemColors,
                         modifier = Modifier.testTag("nav_item_explore")
                     )
@@ -153,15 +182,25 @@ fun MainAppNavigation(
                         selected = currentScreen == Screen.Library,
                         onClick = { switchTab(Screen.Library) },
                         icon = { Icon(Icons.Default.Bookmark, contentDescription = "Library") },
-                        label = { Text("Library") },
+                        label = { Text("Library", maxLines = 1) },
                         colors = navItemColors,
                         modifier = Modifier.testTag("nav_item_library")
                     )
+                    if (coinsRepository != null) {
+                        NavigationBarItem(
+                            selected = currentScreen == Screen.Coins,
+                            onClick = { switchTab(Screen.Coins) },
+                            icon = { Icon(Icons.Default.MonetizationOn, contentDescription = "Coins") },
+                            label = { Text("Coins", maxLines = 1) },
+                            colors = navItemColors,
+                            modifier = Modifier.testTag("nav_item_coins")
+                        )
+                    }
                     NavigationBarItem(
                         selected = currentScreen == Screen.Profile,
                         onClick = { switchTab(Screen.Profile) },
                         icon = { Icon(Icons.Default.Person, contentDescription = "Profile") },
-                        label = { Text("Profile") },
+                        label = { Text("Profile", maxLines = 1) },
                         colors = navItemColors,
                         modifier = Modifier.testTag("nav_item_profile")
                     )
@@ -184,7 +223,9 @@ fun MainAppNavigation(
                         onNavigateToContent = { id -> navigateTo(Screen.ContentDetail(id)) },
                         onNavigateToReader = ::openReaderForContent,
                         onNavigateToSearch = { navigateTo(Screen.Search) },
-                        onNavigateToAdminCreate = { navigateTo(Screen.AdminContentEdit(null)) }
+                        onNavigateToAdminCreate = { navigateTo(Screen.AdminContentEdit(null)) },
+                        roleState = roleState,
+                        onSwitchToAdminMode = if (roleState is RoleState.Admin) onSwitchToAdminMode else null
                     )
                 }
                 is Screen.Explore -> {
@@ -202,13 +243,32 @@ fun MainAppNavigation(
                         onNavigateToContent = { id -> navigateTo(Screen.ContentDetail(id)) }
                     )
                 }
+                is Screen.Coins -> {
+                    if (coinsRepository != null) {
+                        CoinsScreen(
+                            userRepository = userRepository,
+                            coinsRepository = coinsRepository
+                        )
+                    }
+                }
                 is Screen.Profile -> {
                     ProfileScreen(
                         userRepository = userRepository,
                         currentThemeMode = currentThemeMode,
                         onThemeChange = onThemeChange,
-                        onNavigateToAdmin = { navigateTo(Screen.AdminDashboard) },
-                        onSignOut = onSignOut
+                        onNavigateToAdmin = {
+                            if (roleState is RoleState.Admin) onSwitchToAdminMode()
+                            else navigateTo(Screen.AdminDashboard)
+                        },
+                        onSignOut = onSignOut,
+                        roleState = roleState,
+                        isVerifyingRole = isVerifyingRole,
+                        isBootstrapping = isBootstrapping,
+                        onSwitchToAdminMode = onSwitchToAdminMode,
+                        onBootstrapInitialAdmin = onBootstrapInitialAdmin,
+                        onNavigateToCoins = {
+                            if (coinsRepository != null) switchTab(Screen.Coins)
+                        }
                     )
                 }
                 is Screen.Search -> {
@@ -225,7 +285,11 @@ fun MainAppNavigation(
                         contentRepository = contentRepository,
                         libraryRepository = libraryRepository,
                         socialRepository = socialRepository,
+                        coinsRepository = coinsRepository,
                         onNavigateToReader = ::openReaderForContent,
+                        onNavigateToCoins = {
+                            if (coinsRepository != null) navigateTo(Screen.Coins)
+                        },
                         onNavigateToAdminEdit = { id -> navigateTo(Screen.AdminContentEdit(id)) },
                         onNavigateToAdminAddChapter = { id -> navigateTo(Screen.AdminChapterEdit(id, null)) },
                         onBackClick = { navigateBack() }
@@ -238,6 +302,10 @@ fun MainAppNavigation(
                         userRepository = userRepository,
                         contentRepository = contentRepository,
                         libraryRepository = libraryRepository,
+                        coinsRepository = coinsRepository,
+                        onNavigateToCoins = {
+                            if (coinsRepository != null) navigateTo(Screen.Coins)
+                        },
                         onBackClick = { navigateBack() }
                     )
                 }
@@ -248,12 +316,17 @@ fun MainAppNavigation(
                         userRepository = userRepository,
                         contentRepository = contentRepository,
                         libraryRepository = libraryRepository,
+                        coinsRepository = coinsRepository,
+                        onNavigateToCoins = {
+                            if (coinsRepository != null) navigateTo(Screen.Coins)
+                        },
                         onBackClick = { navigateBack() }
                     )
                 }
                 is Screen.AdminDashboard -> {
                     AdminDashboardScreen(
                         contentRepository = contentRepository,
+                        adminRepository = adminRepository,
                         onNavigateToCreateContent = { navigateTo(Screen.AdminContentEdit(null)) },
                         onNavigateToEditContent = { id -> navigateTo(Screen.AdminContentEdit(id)) },
                         onNavigateToAddChapter = { id -> navigateTo(Screen.AdminChapterEdit(id, null)) },
@@ -264,6 +337,7 @@ fun MainAppNavigation(
                     AdminContentEditScreen(
                         contentId = currentScreen.contentId,
                         contentRepository = contentRepository,
+                        adminRepository = adminRepository,
                         onSuccess = { navigateBack() },
                         onBackClick = { navigateBack() }
                     )
@@ -273,6 +347,7 @@ fun MainAppNavigation(
                         contentId = currentScreen.contentId,
                         chapterId = currentScreen.chapterId,
                         contentRepository = contentRepository,
+                        adminRepository = adminRepository,
                         onSuccess = { navigateBack() },
                         onBackClick = { navigateBack() }
                     )

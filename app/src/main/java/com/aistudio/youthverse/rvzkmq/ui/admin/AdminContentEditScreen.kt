@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudUpload
@@ -20,11 +21,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.aistudio.youthverse.rvzkmq.data.model.ContentItem
 import com.aistudio.youthverse.rvzkmq.data.remote.CloudinaryService
+import com.aistudio.youthverse.rvzkmq.data.repository.AdminRepository
 import com.aistudio.youthverse.rvzkmq.data.repository.ContentRepository
 import com.aistudio.youthverse.rvzkmq.ui.components.CategoryChip
 import com.aistudio.youthverse.rvzkmq.ui.components.YouthVerseTopBar
@@ -36,6 +39,7 @@ import kotlinx.coroutines.launch
 fun AdminContentEditScreen(
     contentId: String?,
     contentRepository: ContentRepository,
+    adminRepository: AdminRepository? = null,
     onSuccess: () -> Unit,
     onBackClick: () -> Unit
 ) {
@@ -49,9 +53,14 @@ fun AdminContentEditScreen(
     var translator by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var contentType by remember { mutableStateOf("NOVEL") }
+    var language by remember { mutableStateOf("my") }
+    var status by remember { mutableStateOf("ONGOING") }
     var selectedGenres by remember { mutableStateOf<Set<String>>(setOf("Fantasy")) }
     var coverUrl by remember { mutableStateOf("") }
     var isPublished by remember { mutableStateOf(true) }
+    var isVisible by remember { mutableStateOf(true) }
+    var isPremium by remember { mutableStateOf(false) }
+    var defaultCoinCostText by remember { mutableStateOf("20") }
     var isUploadingImage by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -85,9 +94,14 @@ fun AdminContentEditScreen(
                 translator = item.translator
                 description = item.description
                 contentType = item.contentType
+                language = item.language.ifBlank { "my" }
+                status = item.status.ifBlank { "ONGOING" }
                 selectedGenres = item.genres.toSet()
                 coverUrl = item.coverUrl
                 isPublished = item.published
+                isVisible = item.visibility
+                isPremium = item.isPremium
+                defaultCoinCostText = item.defaultCoinCost.takeIf { it > 0 }?.toString() ?: "20"
             }
         }
     }
@@ -100,7 +114,7 @@ fun AdminContentEditScreen(
     Scaffold(
         topBar = {
             YouthVerseTopBar(
-                title = if (contentId.isNullOrBlank()) "Publish New Title" else "Edit Content",
+                title = if (contentId.isNullOrBlank()) "Publish New Title" else "Edit Series",
                 onBackClick = onBackClick
             )
         }
@@ -179,7 +193,6 @@ fun AdminContentEditScreen(
                 }
             }
 
-            // Title & Author Fields
             OutlinedTextField(
                 value = title,
                 onValueChange = { title = it },
@@ -220,8 +233,7 @@ fun AdminContentEditScreen(
                 )
             }
 
-            // Content Type Selector
-            Text("Content Type *", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text("Category / Content Type *", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -236,7 +248,28 @@ fun AdminContentEditScreen(
                 }
             }
 
-            // Genres Selector
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Language", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CategoryChip(label = "MY", isSelected = language == "my", onClick = { language = "my" })
+                        CategoryChip(label = "EN", isSelected = language == "en", onClick = { language = "en" })
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Series Status", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CategoryChip(label = "ONGOING", isSelected = status == "ONGOING", onClick = { status = "ONGOING" })
+                        CategoryChip(label = "DONE", isSelected = status == "COMPLETED", onClick = { status = "COMPLETED" })
+                    }
+                }
+            }
+
             Text("Select Genres", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
@@ -255,7 +288,6 @@ fun AdminContentEditScreen(
                 }
             }
 
-            // Description / Synopsis
             OutlinedTextField(
                 value = description,
                 onValueChange = { description = it },
@@ -267,13 +299,53 @@ fun AdminContentEditScreen(
                 maxLines = 6
             )
 
-            // Published Toggle
+            // Monetization / Premium Series settings
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Premium Series", fontWeight = FontWeight.Bold)
+                            Text(
+                                if (isPremium) "Supports paid coin-locked chapters" else "Free-to-read by default",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = isPremium,
+                            onCheckedChange = { isPremium = it },
+                            modifier = Modifier.testTag("switch_series_premium")
+                        )
+                    }
+                    if (isPremium) {
+                        OutlinedTextField(
+                            value = defaultCoinCostText,
+                            onValueChange = { defaultCoinCostText = it.filter { ch -> ch.isDigit() } },
+                            label = { Text("Default Chapter Coin Cost") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text("Publication Status", fontWeight = FontWeight.Bold)
                     Text(
                         if (isPublished) "Published (Visible to readers)" else "Draft (Visible to admins only)",
@@ -288,16 +360,37 @@ fun AdminContentEditScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Catalog Visibility", fontWeight = FontWeight.Bold)
+                    Text(
+                        if (isVisible) "Visible in public discovery" else "Hidden from reader catalog",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = isVisible,
+                    onCheckedChange = { isVisible = it }
+                )
+            }
 
-            // Save / Update Button
             Button(
                 onClick = {
                     if (title.isBlank() || author.isBlank()) {
                         errorMessage = "Title and Author are required."
                         return@Button
                     }
+                    val parsedCoinCost = if (isPremium) {
+                        (defaultCoinCostText.toLongOrNull() ?: 0L).coerceAtLeast(1L)
+                    } else 0L
+
                     isSaving = true
+                    errorMessage = null
                     coroutineScope.launch {
                         val newItem = ContentItem(
                             id = contentId ?: "",
@@ -310,18 +403,31 @@ fun AdminContentEditScreen(
                             thumbnailUrl = coverUrl.trim(),
                             contentType = contentType,
                             genres = selectedGenres.toList(),
-                            published = isPublished
+                            language = language,
+                            status = status,
+                            visibility = isVisible,
+                            published = isPublished,
+                            isPremium = isPremium,
+                            defaultCoinCost = parsedCoinCost
                         )
-                        val saveResult = if (contentId.isNullOrBlank()) {
-                            contentRepository.createContent(newItem)
+                        val saveResult = if (adminRepository != null) {
+                            if (contentId.isNullOrBlank()) {
+                                adminRepository.createSeries(newItem).map { Unit }
+                            } else {
+                                adminRepository.updateSeries(newItem)
+                            }
                         } else {
-                            contentRepository.updateContent(newItem)
+                            if (contentId.isNullOrBlank()) {
+                                contentRepository.createContent(newItem).map { Unit }
+                            } else {
+                                contentRepository.updateContent(newItem)
+                            }
                         }
                         isSaving = false
                         saveResult.onSuccess {
                             onSuccess()
                         }.onFailure { err ->
-                            errorMessage = err.localizedMessage ?: "Failed to save content"
+                            errorMessage = err.localizedMessage ?: "Failed to save series"
                         }
                     }
                 },
@@ -336,7 +442,7 @@ fun AdminContentEditScreen(
                     CircularProgressIndicator(modifier = Modifier.size(24.dp), color = Color.White)
                 } else {
                     Text(
-                        if (contentId.isNullOrBlank()) "Publish Story" else "Save Changes",
+                        if (contentId.isNullOrBlank()) "Publish Series" else "Save Changes",
                         fontWeight = FontWeight.Bold,
                         fontSize = 16.sp
                     )

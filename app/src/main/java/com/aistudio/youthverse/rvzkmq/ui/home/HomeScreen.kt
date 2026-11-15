@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -32,6 +33,7 @@ import com.aistudio.youthverse.rvzkmq.data.model.HistoryEntry
 import com.aistudio.youthverse.rvzkmq.data.repository.ContentRepository
 import com.aistudio.youthverse.rvzkmq.data.repository.LibraryRepository
 import com.aistudio.youthverse.rvzkmq.data.repository.UserRepository
+import com.aistudio.youthverse.rvzkmq.data.role.RoleState
 import com.aistudio.youthverse.rvzkmq.ui.components.ContentCard
 import com.aistudio.youthverse.rvzkmq.ui.components.EmptyStateView
 import com.aistudio.youthverse.rvzkmq.ui.components.formatChapterNumber
@@ -51,7 +53,9 @@ fun HomeScreen(
     onNavigateToContent: (String) -> Unit,
     onNavigateToReader: (String, String) -> Unit,
     onNavigateToSearch: () -> Unit,
-    onNavigateToAdminCreate: () -> Unit
+    onNavigateToAdminCreate: () -> Unit,
+    roleState: RoleState? = null,
+    onSwitchToAdminMode: (() -> Unit)? = null
 ) {
     val uid = userRepository.getCurrentUserId() ?: ""
     val profile by remember(uid) {
@@ -65,10 +69,11 @@ fun HomeScreen(
         else flowOf(emptyList())
     }.collectAsStateWithLifecycle(initialValue = emptyList())
 
-    var isAdmin by remember { mutableStateOf(false) }
+    var isClaimAdmin by remember { mutableStateOf(false) }
     LaunchedEffect(uid) {
-        isAdmin = userRepository.isUserAdmin(forceRefresh = false)
+        isClaimAdmin = userRepository.isUserAdmin(forceRefresh = false)
     }
+    val isAdmin = roleState is RoleState.Admin || (roleState == null && isClaimAdmin)
 
     Scaffold(
         topBar = {
@@ -103,6 +108,18 @@ fun HomeScreen(
                             contentDescription = "Search",
                             tint = CyanAccent
                         )
+                    }
+                    if (isAdmin && onSwitchToAdminMode != null) {
+                        IconButton(
+                            onClick = onSwitchToAdminMode,
+                            modifier = Modifier.testTag("home_switch_admin_mode_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AdminPanelSettings,
+                                contentDescription = "Switch to Admin Mode",
+                                tint = VioletPrimary
+                            )
+                        }
                     }
                     if (isAdmin) {
                         IconButton(

@@ -33,7 +33,7 @@ try {
     });
   }
 
-  await auth.setCustomUserClaims(user.uid, { admin: true });
+  await auth.setCustomUserClaims(user.uid, { admin: true, role: "admin" });
   console.log(`Seeded emulator-only admin claim for ${adminEmail} (${user.uid}).`);
 } finally {
   await deleteApp(app);

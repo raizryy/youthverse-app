@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddPhotoAlternate
@@ -18,14 +19,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aistudio.youthverse.rvzkmq.data.model.ChapterItem
 import com.aistudio.youthverse.rvzkmq.data.remote.CloudinaryService
+import com.aistudio.youthverse.rvzkmq.data.repository.AdminRepository
 import com.aistudio.youthverse.rvzkmq.data.repository.ContentRepository
 import com.aistudio.youthverse.rvzkmq.ui.components.CategoryChip
 import com.aistudio.youthverse.rvzkmq.ui.components.YouthVerseTopBar
 import com.aistudio.youthverse.rvzkmq.ui.components.formatChapterNumber
+import com.aistudio.youthverse.rvzkmq.ui.theme.AmberGold
 import com.aistudio.youthverse.rvzkmq.ui.theme.VioletPrimary
 import kotlinx.coroutines.launch
 
@@ -34,6 +38,7 @@ fun AdminChapterEditScreen(
     contentId: String,
     chapterId: String?,
     contentRepository: ContentRepository,
+    adminRepository: AdminRepository? = null,
     onSuccess: () -> Unit,
     onBackClick: () -> Unit
 ) {
@@ -43,10 +48,12 @@ fun AdminChapterEditScreen(
 
     var chapterNumberText by remember { mutableStateOf("1") }
     var title by remember { mutableStateOf("") }
-    var contentType by remember { mutableStateOf("TEXT") } // "TEXT" or "IMAGE"
+    var contentType by remember { mutableStateOf("TEXT") }
     var textContent by remember { mutableStateOf("") }
     var imageUrlsText by remember { mutableStateOf("") }
     var isPublished by remember { mutableStateOf(true) }
+    var isPremium by remember { mutableStateOf(false) }
+    var coinCostText by remember { mutableStateOf("20") }
     var isUploading by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -90,6 +97,17 @@ fun AdminChapterEditScreen(
                 textContent = ch.textContent
                 imageUrlsText = ch.imageUrls.joinToString("\n")
                 isPublished = ch.published
+                isPremium = ch.isPremium
+                coinCostText = ch.coinCost.takeIf { it > 0 }?.toString() ?: "20"
+            }
+        } else {
+            val series = contentRepository.getContent(contentId).getOrNull()
+            if (series != null) {
+                contentType = if (series.contentType in setOf("MANGA", "MANHWA", "MANHUA")) "IMAGE" else "TEXT"
+                isPremium = series.isPremium
+                if (series.defaultCoinCost > 0L) {
+                    coinCostText = series.defaultCoinCost.toString()
+                }
             }
         }
     }
@@ -145,7 +163,6 @@ fun AdminChapterEditScreen(
                 )
             }
 
-            // Chapter Format Selection (Text for novels vs Image for comics)
             Text("Chapter Format *", fontWeight = FontWeight.Bold)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 CategoryChip(
@@ -158,6 +175,57 @@ fun AdminChapterEditScreen(
                     isSelected = contentType == "IMAGE",
                     onClick = { contentType = "IMAGE" }
                 )
+            }
+
+            // Free vs Premium Coin Pricing
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isPremium) "Premium Chapter (Coins Required)" else "Free Chapter",
+                                fontWeight = FontWeight.Bold,
+                                color = if (isPremium) AmberGold else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (isPremium) {
+                                    "Protected body stored separately; readers unlock with coins."
+                                } else {
+                                    "Open to all signed-in readers at no cost."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = isPremium,
+                            onCheckedChange = { isPremium = it },
+                            modifier = Modifier.testTag("switch_chapter_premium")
+                        )
+                    }
+                    if (isPremium) {
+                        OutlinedTextField(
+                            value = coinCostText,
+                            onValueChange = { coinCostText = it.filter { ch -> ch.isDigit() } },
+                            label = { Text("Unlock Coin Cost *") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("input_chapter_coin_cost")
+                        )
+                    }
+                }
             }
 
             if (contentType == "TEXT") {
@@ -210,7 +278,6 @@ fun AdminChapterEditScreen(
                 }
             }
 
-            // Publication Toggle
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -230,8 +297,6 @@ fun AdminChapterEditScreen(
                     modifier = Modifier.testTag("switch_chapter_published")
                 )
             }
-
-            Spacer(modifier = Modifier.height(12.dp))
 
             Button(
                 onClick = {
@@ -253,6 +318,11 @@ fun AdminChapterEditScreen(
                         errorMessage = "At least one comic page image URL is required."
                         return@Button
                     }
+                    val parsedCoinCost = if (isPremium) coinCostText.toLongOrNull() ?: 0L else 0L
+                    if (isPremium && parsedCoinCost <= 0L) {
+                        errorMessage = "Premium chapters must cost at least 1 coin."
+                        return@Button
+                    }
                     errorMessage = null
                     isSaving = true
                     coroutineScope.launch {
@@ -264,12 +334,22 @@ fun AdminChapterEditScreen(
                             contentType = contentType,
                             textContent = textContent.trim(),
                             imageUrls = parsedUrls,
-                            published = isPublished
+                            published = isPublished,
+                            isPremium = isPremium,
+                            coinCost = parsedCoinCost
                         )
-                        val saveResult = if (chapterId.isNullOrBlank()) {
-                            contentRepository.createChapter(chapter)
+                        val saveResult = if (adminRepository != null) {
+                            if (chapterId.isNullOrBlank()) {
+                                adminRepository.createChapter(chapter).map { Unit }
+                            } else {
+                                adminRepository.updateChapter(chapter)
+                            }
                         } else {
-                            contentRepository.updateChapter(chapter)
+                            if (chapterId.isNullOrBlank()) {
+                                contentRepository.createChapter(chapter).map { Unit }
+                            } else {
+                                contentRepository.updateChapter(chapter)
+                            }
                         }
                         isSaving = false
                         saveResult.onSuccess {
@@ -290,7 +370,7 @@ fun AdminChapterEditScreen(
                     CircularProgressIndicator(modifier = Modifier.size(24.dp), color = Color.White)
                 } else {
                     Text(
-                        if (chapterId.isNullOrBlank()) "Save & Publish Chapter" else "Save Changes",
+                        if (chapterId.isNullOrBlank()) "Save Chapter" else "Save Changes",
                         fontWeight = FontWeight.Bold,
                         fontSize = 16.sp
                     )

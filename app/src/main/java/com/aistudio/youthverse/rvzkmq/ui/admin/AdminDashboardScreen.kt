@@ -2,6 +2,7 @@ package com.aistudio.youthverse.rvzkmq.ui.admin
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -13,26 +14,35 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aistudio.youthverse.rvzkmq.data.model.ContentItem
+import com.aistudio.youthverse.rvzkmq.data.repository.AdminRepository
 import com.aistudio.youthverse.rvzkmq.data.repository.ContentRepository
+import com.aistudio.youthverse.rvzkmq.ui.components.CategoryChip
 import com.aistudio.youthverse.rvzkmq.ui.components.EmptyStateView
 import com.aistudio.youthverse.rvzkmq.ui.components.YouthVerseTopBar
 import com.aistudio.youthverse.rvzkmq.ui.theme.AmberGold
 import com.aistudio.youthverse.rvzkmq.ui.theme.CyanAccent
+import com.aistudio.youthverse.rvzkmq.ui.theme.ErrorRed
 import com.aistudio.youthverse.rvzkmq.ui.theme.SuccessGreen
 import com.aistudio.youthverse.rvzkmq.ui.theme.VioletPrimary
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
 @Composable
 fun AdminDashboardScreen(
     contentRepository: ContentRepository,
+    adminRepository: AdminRepository? = null,
     onNavigateToCreateContent: () -> Unit,
     onNavigateToEditContent: (String) -> Unit,
     onNavigateToAddChapter: (String) -> Unit,
+    onNavigateToManageChapters: (String) -> Unit = onNavigateToAddChapter,
+    onNavigateToPayments: () -> Unit = {},
+    onSwitchToUserMode: (() -> Unit)? = null,
     onBackClick: () -> Unit
 ) {
     val coroutineScope = rememberCoroutineScope()
@@ -40,9 +50,46 @@ fun AdminDashboardScreen(
         contentRepository.observeAllContentForAdmin().catch { emit(emptyList()) }
     }.collectAsStateWithLifecycle(initialValue = emptyList())
 
-    val publishedCount = allContent.count { it.published }
-    val draftCount = allContent.count { !it.published }
-    val totalChapters = allContent.sumOf { it.publishedChapterCount }
+    val allUsers by remember(adminRepository) {
+        adminRepository?.observeAllUsersForAdmin()?.catch { emit(emptyList()) } ?: flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val allOrders by remember(adminRepository) {
+        adminRepository?.observeAllOrdersForAdmin()?.catch { emit(emptyList()) } ?: flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val allChaptersSummary by remember(adminRepository) {
+        adminRepository?.observeAllChaptersSummaryForAdmin()?.catch { emit(emptyList()) } ?: flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf("ALL") }
+
+    val novelsCount = allContent.count { it.contentType == "NOVEL" }
+    val mangaCount = allContent.count { it.contentType == "MANGA" }
+    val manhwaCount = allContent.count { it.contentType == "MANHWA" }
+    val manhuaCount = allContent.count { it.contentType == "MANHUA" }
+    val lightNovelsCount = allContent.count { it.contentType == "LIGHT_NOVEL" }
+
+    val totalChaptersCount = if (allChaptersSummary.isNotEmpty()) {
+        allChaptersSummary.size.toLong()
+    } else {
+        allContent.sumOf { it.publishedChapterCount }
+    }
+    val premiumChaptersCount = allChaptersSummary.count { it.isPremium }
+    val freeChaptersCount = allChaptersSummary.count { !it.isPremium }
+    val pendingOrdersCount = allOrders.count { it.status == "PENDING" }
+
+    val filteredContent = remember(allContent, searchQuery, selectedCategory) {
+        allContent.filter { item ->
+            val matchesCat = selectedCategory == "ALL" || item.contentType == selectedCategory
+            val q = searchQuery.trim().lowercase()
+            val matchesQuery = q.isEmpty() ||
+                item.title.lowercase().contains(q) ||
+                item.author.lowercase().contains(q)
+            matchesCat && matchesQuery
+        }.sortedByDescending { it.updatedAt?.seconds ?: it.createdAt?.seconds ?: 0L }
+    }
 
     var itemToDelete by remember { mutableStateOf<ContentItem?>(null) }
     var isDeleting by remember { mutableStateOf(false) }
@@ -51,8 +98,20 @@ fun AdminDashboardScreen(
     Scaffold(
         topBar = {
             YouthVerseTopBar(
-                title = "Admin CMS Dashboard",
-                onBackClick = onBackClick
+                title = "Admin Dashboard",
+                onBackClick = if (onSwitchToUserMode == null) onBackClick else null,
+                actions = {
+                    if (onSwitchToUserMode != null) {
+                        TextButton(
+                            onClick = onSwitchToUserMode,
+                            modifier = Modifier.testTag("admin_topbar_user_mode_button")
+                        ) {
+                            Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(18.dp), tint = CyanAccent)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("User Mode", color = CyanAccent, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
             )
         },
         floatingActionButton = {
@@ -61,7 +120,7 @@ fun AdminDashboardScreen(
                 containerColor = VioletPrimary,
                 contentColor = Color.White,
                 icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                text = { Text("Publish New Title", fontWeight = FontWeight.Bold) },
+                text = { Text("Publish Series", fontWeight = FontWeight.Bold) },
                 modifier = Modifier.testTag("admin_fab_create")
             )
         }
@@ -70,56 +129,113 @@ fun AdminDashboardScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 92.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Metrics Overview Cards
+            // Primary Metrics Row
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     MetricCard(
-                        title = "Published",
-                        count = "$publishedCount",
-                        color = SuccessGreen,
-                        modifier = Modifier.weight(1f)
-                    )
-                    MetricCard(
-                        title = "Drafts",
-                        count = "$draftCount",
-                        color = AmberGold,
-                        modifier = Modifier.weight(1f)
-                    )
-                    MetricCard(
-                        title = "Chapters",
-                        count = "$totalChapters",
+                        title = "Users",
+                        count = "${allUsers.size}",
                         color = CyanAccent,
                         modifier = Modifier.weight(1f)
                     )
+                    MetricCard(
+                        title = "Series",
+                        count = "${allContent.size}",
+                        color = VioletPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricCard(
+                        title = "Pending Orders",
+                        count = "$pendingOrdersCount",
+                        color = if (pendingOrdersCount > 0) ErrorRed else SuccessGreen,
+                        modifier = Modifier.weight(1f),
+                        onClick = onNavigateToPayments
+                    )
+                }
+            }
+
+            // Secondary Breakdown Card (Catalog & Chapters)
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Catalog & Chapters Breakdown",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Novels: $novelsCount  •  Manga: $mangaCount  •  Manhwa: $manhwaCount  •  Manhua: $manhuaCount  •  Light Novels: $lightNovelsCount",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "Total Chapters: $totalChaptersCount  •  Premium: $premiumChaptersCount  •  Free: $freeChaptersCount",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AmberGold,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
+            // Search + Category Filter
+            item {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    label = { Text("Search series or author") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(listOf("ALL", "NOVEL", "MANGA", "MANHWA", "MANHUA", "LIGHT_NOVEL")) { cat ->
+                        CategoryChip(
+                            label = cat,
+                            isSelected = selectedCategory == cat,
+                            onClick = { selectedCategory = cat }
+                        )
+                    }
                 }
             }
 
             item {
                 Text(
-                    text = "Manage Content Library (${allContent.size})",
+                    text = "Content Library (${filteredContent.size})",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.padding(vertical = 4.dp)
+                    color = MaterialTheme.colorScheme.onBackground
                 )
             }
 
-            if (allContent.isEmpty()) {
+            if (filteredContent.isEmpty()) {
                 item {
                     EmptyStateView(
                         icon = Icons.Default.EditNote,
-                        title = "No Content Yet",
-                        subtitle = "Tap below to create and publish your first novel or comic."
+                        title = if (allContent.isEmpty()) "No Content Yet" else "No Matching Series",
+                        subtitle = if (allContent.isEmpty()) {
+                            "Tap Publish Series below to create your first novel or comic."
+                        } else {
+                            "Try clearing filters or search keywords."
+                        }
                     )
                 }
             } else {
-                items(allContent, key = { it.id }) { item ->
+                items(filteredContent, key = { it.id }) { item ->
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
@@ -136,50 +252,75 @@ fun AdminDashboardScreen(
                                         text = item.title,
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "${item.contentType} • ${item.author}",
+                                        text = "${item.contentType} • ${item.author} • ${item.publishedChapterCount} ch",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                Surface(
-                                    shape = RoundedCornerShape(4.dp),
-                                    color = if (item.published) SuccessGreen.copy(alpha = 0.2f) else AmberGold.copy(alpha = 0.2f)
-                                ) {
-                                    Text(
-                                        text = if (item.published) "PUBLISHED" else "DRAFT",
-                                        color = if (item.published) SuccessGreen else AmberGold,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                        fontSize = 10.sp
-                                    )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (item.isPremium) {
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = AmberGold.copy(alpha = 0.2f)
+                                        ) {
+                                            Text(
+                                                text = "VIP",
+                                                color = AmberGold,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                fontSize = 10.sp
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = if (item.published) SuccessGreen.copy(alpha = 0.2f) else AmberGold.copy(alpha = 0.2f)
+                                    ) {
+                                        Text(
+                                            text = if (item.published) "PUBLISHED" else "DRAFT",
+                                            color = if (item.published) SuccessGreen else AmberGold,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                            fontSize = 10.sp
+                                        )
+                                    }
                                 }
                             }
 
-                            Spacer(modifier = Modifier.height(12.dp))
+                            Spacer(modifier = Modifier.height(10.dp))
 
-                            // Action buttons: Edit, Add Chapter, Delete
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.End,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 TextButton(
+                                    onClick = { onNavigateToManageChapters(item.id) },
+                                    modifier = Modifier.testTag("admin_chapters_btn_${item.id}")
+                                ) {
+                                    Icon(Icons.Default.MenuBook, contentDescription = null, modifier = Modifier.size(16.dp), tint = CyanAccent)
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Chapters", color = CyanAccent)
+                                }
+                                TextButton(
                                     onClick = { onNavigateToAddChapter(item.id) },
                                     modifier = Modifier.testTag("admin_add_ch_${item.id}")
                                 ) {
-                                    Icon(Icons.Default.AddCircleOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.AddCircleOutline, contentDescription = null, modifier = Modifier.size(16.dp), tint = CyanAccent)
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Add Chapter", color = CyanAccent)
+                                    Text("Add", color = CyanAccent)
                                 }
                                 TextButton(
                                     onClick = { onNavigateToEditContent(item.id) },
                                     modifier = Modifier.testTag("admin_edit_btn_${item.id}")
                                 ) {
-                                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp), tint = VioletPrimary)
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text("Edit", color = VioletPrimary)
                                 }
@@ -201,10 +342,10 @@ fun AdminDashboardScreen(
         val target = itemToDelete!!
         AlertDialog(
             onDismissRequest = { if (!isDeleting) { itemToDelete = null; deleteError = null } },
-            title = { Text("Delete Content?") },
+            title = { Text("Delete Series?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Are you sure you want to permanently delete '${target.title}'? This action cannot be undone.")
+                    Text("Are you sure you want to permanently delete '${target.title}' and all its chapters, comments, and reviews? This cannot be undone.")
                     deleteError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             },
@@ -214,7 +355,8 @@ fun AdminDashboardScreen(
                     onClick = {
                         if (!isDeleting) coroutineScope.launch {
                             isDeleting = true
-                            val result = contentRepository.deleteContent(target.id)
+                            val result = adminRepository?.deleteSeries(target.id)
+                                ?: contentRepository.deleteContent(target.id)
                             isDeleting = false
                             result.onSuccess { itemToDelete = null }
                                 .onFailure { deleteError = it.message ?: "Unable to delete this title. Please try again." }
@@ -239,15 +381,20 @@ private fun MetricCard(
     title: String,
     count: String,
     color: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null
 ) {
     Card(
         modifier = modifier,
+        onClick = onClick ?: {},
+        enabled = onClick != null,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
         shape = RoundedCornerShape(12.dp)
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
@@ -260,7 +407,9 @@ private fun MetricCard(
             Text(
                 text = title,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

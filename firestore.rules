@@ -27,12 +27,18 @@ service cloud.firestore {
     // Admin authority is granted only by Firebase Admin SDK custom claims.
     // Email addresses and client-editable Firestore profile fields are NOT authorization.
     function isAdmin() {
-      return isSignedIn() && request.auth.token.get('admin', false) == true;
+      return isSignedIn() &&
+             request.auth.token.get('admin', false) == true &&
+             (!('role' in request.auth.token) || request.auth.token.role == 'admin');
     }
 
     function canReadPublishedContent(contentId) {
       let content = get(/databases/$(database)/documents/content/$(contentId)).data;
       return content.published == true && content.visibility == true;
+    }
+
+    function isChapterUnlocked(contentId, chapterId) {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid)/unlockedChapters/$(contentId + '_' + chapterId));
     }
 
     // Entity validation helpers
@@ -44,6 +50,8 @@ service cloud.firestore {
              (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
              (!('provider' in data) || data.provider == null || data.provider in ['google', 'password']) &&
              (!('preferredLanguage' in data) || data.preferredLanguage == null || data.preferredLanguage in ['my', 'en']) &&
+             (!('coinBalance' in data) || data.coinBalance == 0) &&
+             (!('accountStatus' in data) || data.accountStatus == 'ACTIVE') &&
              (!('updatedAt' in data) || data.updatedAt == null || (data.updatedAt is timestamp && data.updatedAt <= request.time));
     }
 
@@ -55,6 +63,8 @@ service cloud.firestore {
              (!('photoUrl' in data) || data.photoUrl == null || (('photoUrl' in prev) && data.photoUrl == prev.photoUrl) || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
              (!('provider' in data) || data.provider == null || (('provider' in prev) && data.provider == prev.provider) || data.provider in ['google', 'password']) &&
              (!('preferredLanguage' in data) || data.preferredLanguage == null || (('preferredLanguage' in prev) && data.preferredLanguage == prev.preferredLanguage) || data.preferredLanguage in ['my', 'en']) &&
+             (!('coinBalance' in data) || ((!('coinBalance' in prev) && data.coinBalance == 0) || (('coinBalance' in prev) && data.coinBalance == prev.coinBalance))) &&
+             (!('accountStatus' in data) || ((!('accountStatus' in prev) && data.accountStatus == 'ACTIVE') || (('accountStatus' in prev) && data.accountStatus == prev.accountStatus))) &&
              (!('updatedAt' in data) || data.updatedAt == null || (('updatedAt' in prev) && data.updatedAt == prev.updatedAt) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
     }
 
@@ -72,6 +82,8 @@ service cloud.firestore {
              (!('language' in data) || data.language == null || (data.language is string && data.language.size() <= 20)) &&
              (!('status' in data) || data.status == null || data.status in ['ONGOING', 'COMPLETED']) &&
              (!('visibility' in data) || data.visibility == null || data.visibility is bool) &&
+             (!('isPremium' in data) || data.isPremium == null || data.isPremium is bool) &&
+             (!('defaultCoinCost' in data) || data.defaultCoinCost == null || (data.defaultCoinCost is number && data.defaultCoinCost >= 0)) &&
              (!('ratingAverage' in data) || data.ratingAverage == null || (data.ratingAverage is number && data.ratingAverage >= 0 && data.ratingAverage <= 5)) &&
              (!('ratingCount' in data) || data.ratingCount == null || (data.ratingCount is number && data.ratingCount >= 0)) &&
              (!('publishedChapterCount' in data) || data.publishedChapterCount == null || (data.publishedChapterCount is number && data.publishedChapterCount >= 0)) &&
@@ -84,6 +96,8 @@ service cloud.firestore {
              data.title is string && data.title.size() <= 200 &&
              data.contentType in ['TEXT', 'IMAGE'] &&
              data.published is bool &&
+             (!('isPremium' in data) || data.isPremium == null || data.isPremium is bool) &&
+             (!('coinCost' in data) || data.coinCost == null || (data.coinCost is number && data.coinCost >= 0)) &&
              (!('textContent' in data) || data.textContent == null || (data.textContent is string && data.textContent.size() <= 200000)) &&
              (!('imageUrls' in data) || data.imageUrls == null || (data.imageUrls is list && data.imageUrls.size() <= 300)) &&
              (!('updatedAt' in data) || data.updatedAt == null || (data.updatedAt is timestamp && data.updatedAt <= request.time));
@@ -135,7 +149,56 @@ service cloud.firestore {
 
     // Admins Collection
     match /admins/{adminId} {
-      allow read, write: if isAdmin();
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // System bootstrap lock & audit logs (written by Cloud Functions Admin SDK only)
+    match /system/{docId} {
+      allow get, list: if isAdmin();
+      allow write: if false;
+    }
+
+    match /adminAuditLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow write: if false;
+    }
+
+    // App Settings (KBZPay, WavePay, Coin defaults, categories, languages)
+    match /appSettings/{settingId} {
+      allow get: if isSignedIn();
+      allow list, create, update, delete: if isAdmin();
+    }
+
+    // Coin Packages
+    match /coinPackages/{packageId} {
+      allow get, list: if isAdmin() || (isSignedIn() && resource.data.active == true);
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Payment Orders (Users submit PENDING orders only; Cloud Functions approve/reject)
+    match /orders/{orderId} {
+      allow get, list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isSignedIn() &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().status == 'PENDING' &&
+                       incoming().paymentMethod in ['KBZPAY', 'WAVEPAY'] &&
+                       incoming().packageId is string && incoming().packageId.size() > 0 && incoming().packageId.size() <= 128 &&
+                       incoming().packageName is string && incoming().packageName.size() > 0 && incoming().packageName.size() <= 100 &&
+                       incoming().coinsGranted is int && incoming().coinsGranted > 0 &&
+                       incoming().amountMmk is int && incoming().amountMmk > 0 &&
+                       incoming().referenceId is string && incoming().referenceId.size() > 0 && incoming().referenceId.size() <= 100 &&
+                       (!('userEmail' in incoming()) || incoming().userEmail == null || (incoming().userEmail is string && incoming().userEmail.size() <= 200)) &&
+                       (!('receiptImageUrl' in incoming()) || incoming().receiptImageUrl == null || (incoming().receiptImageUrl is string && incoming().receiptImageUrl.size() <= 500)) &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time;
+      allow update, delete: if false;
+    }
+
+    // Immutable Coin & Payment Transactions Ledger (Admin SDK writes only)
+    match /transactions/{txId} {
+      allow get, list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow write: if false;
     }
 
     // Users Collection
@@ -164,6 +227,12 @@ service cloud.firestore {
       // Account deletion must go through a trusted cleanup workflow; direct deletion
       // would leave nested library/history documents orphaned.
       allow delete: if false;
+
+      // Unlocked Premium Chapters Subcollection (Admin SDK writes only)
+      match /unlockedChapters/{unlockId} {
+        allow get, list: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+        allow write: if false;
+      }
 
       // User Library Subcollection
       match /library/{contentId} {
@@ -200,6 +269,11 @@ service cloud.firestore {
       }
     }
 
+    // Collection-group read access for admins summarizing chapters across series
+    match /{path=**}/chapters/{chapterId} {
+      allow read: if isAdmin();
+    }
+
     // Content Collection (Novels, Manga, etc.)
     match /content/{contentId} {
       allow get: if (isAdmin()) ||
@@ -217,7 +291,7 @@ service cloud.firestore {
       // Admin SDK bypasses rules; blocking client deletes prevents orphaned subcollections.
       allow delete: if false;
 
-      // Chapters Subcollection
+      // Chapters Subcollection (public metadata; free chapters also hold body here)
       match /chapters/{chapterId} {
         allow get: if isAdmin() ||
                       (resource.data.published == true && canReadPublishedContent(contentId));
@@ -231,6 +305,15 @@ service cloud.firestore {
                          incoming().createdAt == existing().createdAt &&
                          isValidChapterItem(incoming());
         allow delete: if isAdmin();
+      }
+
+      // Protected Premium Chapter Bodies (readable ONLY by admins or users who unlocked the chapter)
+      match /chapterBodies/{chapterId} {
+        allow get, list: if isAdmin() ||
+                            (isSignedIn() &&
+                             canReadPublishedContent(contentId) &&
+                             isChapterUnlocked(contentId, chapterId));
+        allow create, update, delete: if isAdmin();
       }
     }
 

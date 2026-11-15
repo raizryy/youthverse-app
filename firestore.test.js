@@ -363,3 +363,165 @@ test("Legacy ADMIN document with empty string uid can update allowed fields with
     })
   );
 });
+
+test("Users cannot modify their own coinBalance or accountStatus", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("users").doc(ALICE_UID).set({
+      uid: ALICE_UID,
+      email: "alice@example.com",
+      role: "USER",
+      coinBalance: 10,
+      accountStatus: "ACTIVE",
+      createdAt: new Date(),
+    });
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      coinBalance: 9999,
+      updatedAt: new Date(),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      accountStatus: "RESTRICTED",
+      updatedAt: new Date(),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      preferredLanguage: "en",
+      updatedAt: new Date(),
+    })
+  );
+});
+
+test("Users can submit PENDING KBZPay/WavePay orders, but cannot forge APPROVED orders or approve their own", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  await assertSucceeds(
+    aliceDb.collection("orders").doc("order_pending_1").set({
+      userId: ALICE_UID,
+      userEmail: "alice@example.com",
+      packageId: "pack_100",
+      packageName: "100 Coins",
+      coinsGranted: 100,
+      amountMmk: 3000,
+      paymentMethod: "KBZPAY",
+      referenceId: "KBZ-123456",
+      status: "PENDING",
+      createdAt: new Date(),
+    })
+  );
+
+  // Forging APPROVED order directly fails
+  await assertFails(
+    aliceDb.collection("orders").doc("order_forged").set({
+      userId: ALICE_UID,
+      packageId: "pack_100",
+      packageName: "100 Coins",
+      coinsGranted: 100,
+      amountMmk: 3000,
+      paymentMethod: "WAVEPAY",
+      referenceId: "WAVE-999",
+      status: "APPROVED",
+      createdAt: new Date(),
+    })
+  );
+
+  // Updating own order to APPROVED fails even if somehow attempted
+  await assertFails(
+    aliceDb.collection("orders").doc("order_pending_1").update({
+      status: "APPROVED",
+    })
+  );
+
+  // Reading another user's order or transaction fails
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  await assertFails(bobDb.collection("orders").doc("order_pending_1").get());
+  await assertFails(
+    aliceDb.collection("transactions").doc("fake_tx").set({
+      userId: ALICE_UID,
+      amountCoins: 1000,
+    })
+  );
+});
+
+test("Premium chapterBodies cannot be read unless user unlocked the chapter or is an admin", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.collection("content").doc("prem_book").set({
+      title: "Premium Book",
+      author: "Author",
+      contentType: "NOVEL",
+      published: true,
+      visibility: true,
+      isPremium: true,
+      createdAt: new Date(),
+    });
+    await db.collection("content").doc("prem_book").collection("chapters").doc("ch1").set({
+      contentId: "prem_book",
+      chapterNumber: 1,
+      title: "VIP Chapter",
+      contentType: "TEXT",
+      textContent: "",
+      isPremium: true,
+      coinCost: 25,
+      published: true,
+      createdAt: new Date(),
+    });
+    await db.collection("content").doc("prem_book").collection("chapterBodies").doc("ch1").set({
+      contentId: "prem_book",
+      chapterId: "ch1",
+      textContent: "Paid VIP Content",
+    });
+    await db
+      .collection("users")
+      .doc(BOB_UID)
+      .collection("unlockedChapters")
+      .doc("prem_book_ch1")
+      .set({
+        contentId: "prem_book",
+        chapterId: "ch1",
+        coinCost: 25,
+        unlockedAt: new Date(),
+      });
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { admin: true, role: "admin" }).firestore();
+
+  // Alice has NOT unlocked ch1 -> blocked from chapterBodies
+  await assertFails(
+    aliceDb.collection("content").doc("prem_book").collection("chapterBodies").doc("ch1").get()
+  );
+  // Alice also cannot forge an unlock receipt
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("unlockedChapters").doc("prem_book_ch1").set({
+      contentId: "prem_book",
+      chapterId: "ch1",
+    })
+  );
+  // Bob HAS unlocked ch1 -> allowed
+  await assertSucceeds(
+    bobDb.collection("content").doc("prem_book").collection("chapterBodies").doc("ch1").get()
+  );
+  // Admin -> allowed
+  await assertSucceeds(
+    adminDb.collection("content").doc("prem_book").collection("chapterBodies").doc("ch1").get()
+  );
+});
+
+test("Revoked admin claim { admin: false, role: 'user' } cannot access admin resources", async () => {
+  const revokedDb = testEnv.authenticatedContext("revoked_uid", { admin: false, role: "user" }).firestore();
+  const mismatchedDb = testEnv.authenticatedContext("mismatch_uid", { admin: true, role: "user" }).firestore();
+
+  await assertFails(
+    revokedDb.collection("appSettings").doc("config").set({ defaultChapterCoinCost: 50 })
+  );
+  await assertFails(
+    mismatchedDb.collection("coinPackages").doc("pkg1").set({ name: "Free", coins: 100, priceMmk: 1, active: true })
+  );
+});
+

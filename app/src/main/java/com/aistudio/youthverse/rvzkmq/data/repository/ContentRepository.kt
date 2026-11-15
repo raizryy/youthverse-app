@@ -102,6 +102,22 @@ class ContentRepository(private val db: FirebaseFirestore) {
         return try {
             val snapshot = docRef.get().await()
             val item = snapshot.toObject(ChapterItem::class.java)
+            if (item != null && item.isPremium && item.coinCost > 0L) {
+                val bodyRef = db.collection("content").document(contentId)
+                    .collection("chapterBodies").document(chapterId)
+                val bodySnapshot = bodyRef.get().await()
+                if (bodySnapshot.exists()) {
+                    val bodyText = bodySnapshot.getString("textContent").orEmpty()
+                    @Suppress("UNCHECKED_CAST")
+                    val bodyImages = (bodySnapshot.get("imageUrls") as? List<String>).orEmpty()
+                    return Result.success(
+                        item.copy(
+                            textContent = bodyText.ifBlank { item.textContent },
+                            imageUrls = if (bodyImages.isNotEmpty()) bodyImages else item.imageUrls
+                        )
+                    )
+                }
+            }
             Result.success(item)
         } catch (e: CancellationException) {
             throw e
@@ -127,6 +143,8 @@ class ContentRepository(private val db: FirebaseFirestore) {
             "status" to item.status,
             "visibility" to item.visibility,
             "published" to item.published,
+            "isPremium" to item.isPremium,
+            "defaultCoinCost" to item.defaultCoinCost,
             "ratingAverage" to item.ratingAverage,
             "ratingCount" to item.ratingCount,
             "publishedChapterCount" to item.publishedChapterCount,
@@ -161,6 +179,8 @@ class ContentRepository(private val db: FirebaseFirestore) {
             "status" to item.status,
             "visibility" to item.visibility,
             "published" to item.published,
+            "isPremium" to item.isPremium,
+            "defaultCoinCost" to item.defaultCoinCost,
             "ratingAverage" to item.ratingAverage,
             "ratingCount" to item.ratingCount,
             "publishedChapterCount" to item.publishedChapterCount,
@@ -201,14 +221,18 @@ class ContentRepository(private val db: FirebaseFirestore) {
         }
         val parentRef = db.collection("content").document(chapter.contentId)
         val docRef = parentRef.collection("chapters").document()
+        val bodyRef = parentRef.collection("chapterBodies").document(docRef.id)
+        val storeProtectedBody = chapter.isPremium && chapter.coinCost > 0L
         val payload = hashMapOf<String, Any>(
             "contentId" to chapter.contentId,
             "chapterNumber" to chapter.chapterNumber,
             "title" to chapter.title,
             "contentType" to chapter.contentType,
-            "textContent" to chapter.textContent,
-            "imageUrls" to chapter.imageUrls,
+            "textContent" to if (storeProtectedBody) "" else chapter.textContent,
+            "imageUrls" to if (storeProtectedBody) emptyList<String>() else chapter.imageUrls,
             "published" to chapter.published,
+            "isPremium" to chapter.isPremium,
+            "coinCost" to if (chapter.isPremium) chapter.coinCost else 0L,
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         )
@@ -217,6 +241,18 @@ class ContentRepository(private val db: FirebaseFirestore) {
                 val parent = transaction.get(parentRef)
                 require(parent.exists()) { "Parent content does not exist" }
                 transaction.set(docRef, payload)
+                if (storeProtectedBody) {
+                    transaction.set(
+                        bodyRef,
+                        hashMapOf<String, Any>(
+                            "contentId" to chapter.contentId,
+                            "chapterId" to docRef.id,
+                            "textContent" to chapter.textContent,
+                            "imageUrls" to chapter.imageUrls,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
                 if (chapter.published) {
                     transaction.update(parentRef, "publishedChapterCount", FieldValue.increment(1))
                 }
@@ -236,13 +272,17 @@ class ContentRepository(private val db: FirebaseFirestore) {
         }
         val parentRef = db.collection("content").document(chapter.contentId)
         val docRef = parentRef.collection("chapters").document(chapter.id)
+        val bodyRef = parentRef.collection("chapterBodies").document(chapter.id)
+        val storeProtectedBody = chapter.isPremium && chapter.coinCost > 0L
         val payload = hashMapOf<String, Any>(
             "chapterNumber" to chapter.chapterNumber,
             "title" to chapter.title,
             "contentType" to chapter.contentType,
-            "textContent" to chapter.textContent,
-            "imageUrls" to chapter.imageUrls,
+            "textContent" to if (storeProtectedBody) "" else chapter.textContent,
+            "imageUrls" to if (storeProtectedBody) emptyList<String>() else chapter.imageUrls,
             "published" to chapter.published,
+            "isPremium" to chapter.isPremium,
+            "coinCost" to if (chapter.isPremium) chapter.coinCost else 0L,
             "updatedAt" to FieldValue.serverTimestamp()
         )
         return try {
@@ -251,6 +291,20 @@ class ContentRepository(private val db: FirebaseFirestore) {
                 require(existing.exists()) { "Chapter does not exist" }
                 val wasPublished = existing.getBoolean("published") == true
                 transaction.update(docRef, payload)
+                if (storeProtectedBody) {
+                    transaction.set(
+                        bodyRef,
+                        hashMapOf<String, Any>(
+                            "contentId" to chapter.contentId,
+                            "chapterId" to chapter.id,
+                            "textContent" to chapter.textContent,
+                            "imageUrls" to chapter.imageUrls,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                } else {
+                    transaction.delete(bodyRef)
+                }
                 if (wasPublished != chapter.published) {
                     val delta = if (chapter.published) 1L else -1L
                     transaction.update(parentRef, "publishedChapterCount", FieldValue.increment(delta))
@@ -272,12 +326,14 @@ class ContentRepository(private val db: FirebaseFirestore) {
         }
         val parentRef = db.collection("content").document(contentId)
         val docRef = parentRef.collection("chapters").document(chapterId)
+        val bodyRef = parentRef.collection("chapterBodies").document(chapterId)
         return try {
             db.runTransaction { transaction ->
                 val existing = transaction.get(docRef)
                 if (existing.exists()) {
                     val wasPublished = existing.getBoolean("published") == true
                     transaction.delete(docRef)
+                    transaction.delete(bodyRef)
                     if (wasPublished) {
                         transaction.update(parentRef, "publishedChapterCount", FieldValue.increment(-1))
                     }

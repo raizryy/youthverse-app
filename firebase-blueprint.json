@@ -10,8 +10,10 @@
         "email": { "type": "string", "format": "email" },
         "photoUrl": { "type": "string" },
         "provider": { "type": "string", "enum": ["google", "password"] },
-        "role": { "type": "string", "enum": ["USER"] },
+        "role": { "type": "string", "enum": ["USER", "ADMIN"] },
         "preferredLanguage": { "type": "string", "enum": ["my", "en"] },
+        "coinBalance": { "type": "number" },
+        "accountStatus": { "type": "string", "enum": ["ACTIVE", "RESTRICTED"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -35,6 +37,8 @@
         "status": { "type": "string", "enum": ["ONGOING", "COMPLETED"] },
         "visibility": { "type": "boolean" },
         "published": { "type": "boolean" },
+        "isPremium": { "type": "boolean" },
+        "defaultCoinCost": { "type": "number" },
         "ratingAverage": { "type": "number" },
         "ratingCount": { "type": "number" },
         "publishedChapterCount": { "type": "number" },
@@ -45,7 +49,7 @@
     },
     "ChapterItem": {
       "title": "ChapterItem",
-      "description": "Individual chapter of a novel or comic",
+      "description": "Individual chapter metadata and free chapter content",
       "type": "object",
       "properties": {
         "contentId": { "type": "string" },
@@ -55,10 +59,123 @@
         "textContent": { "type": "string" },
         "imageUrls": { "type": "array" },
         "published": { "type": "boolean" },
+        "isPremium": { "type": "boolean" },
+        "coinCost": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["contentId", "chapterNumber", "title", "contentType", "published", "createdAt"]
+    },
+    "ChapterBody": {
+      "title": "ChapterBody",
+      "description": "Protected premium chapter payload readable only by admins or unlocked owners",
+      "type": "object",
+      "properties": {
+        "contentId": { "type": "string" },
+        "chapterId": { "type": "string" },
+        "textContent": { "type": "string" },
+        "imageUrls": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["contentId", "chapterId"]
+    },
+    "UnlockedChapter": {
+      "title": "UnlockedChapter",
+      "description": "Server-written record proving user unlocked a premium chapter",
+      "type": "object",
+      "properties": {
+        "contentId": { "type": "string" },
+        "chapterId": { "type": "string" },
+        "coinCost": { "type": "number" },
+        "unlockedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["contentId", "chapterId", "coinCost", "unlockedAt"]
+    },
+    "CoinPackage": {
+      "title": "CoinPackage",
+      "description": "Coin top-up package managed by admins",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "coins": { "type": "number" },
+        "bonusCoins": { "type": "number" },
+        "priceMmk": { "type": "number" },
+        "active": { "type": "boolean" },
+        "sortOrder": { "type": "number" }
+      },
+      "required": ["id", "name", "coins", "priceMmk", "active"]
+    },
+    "PaymentOrder": {
+      "title": "PaymentOrder",
+      "description": "KBZPay / WavePay coin purchase order submitted by user and reviewed by admin",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "packageId": { "type": "string" },
+        "packageName": { "type": "string" },
+        "coinsGranted": { "type": "number" },
+        "amountMmk": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["KBZPAY", "WAVEPAY"] },
+        "referenceId": { "type": "string" },
+        "receiptImageUrl": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "reviewedBy": { "type": "string" },
+        "reviewNote": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "coinsGranted", "amountMmk", "paymentMethod", "referenceId", "status", "createdAt"]
+    },
+    "CoinTransaction": {
+      "title": "CoinTransaction",
+      "description": "Immutable server-written coin ledger entry",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "type": { "type": "string", "enum": ["TOPUP", "ADMIN_ADJUST", "CHAPTER_UNLOCK"] },
+        "deltaCoins": { "type": "number" },
+        "balanceAfter": { "type": "number" },
+        "orderId": { "type": "string" },
+        "contentId": { "type": "string" },
+        "chapterId": { "type": "string" },
+        "reason": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "type", "deltaCoins", "balanceAfter", "createdAt"]
+    },
+    "AppSettings": {
+      "title": "AppSettings",
+      "description": "Publicly readable, admin-managed payment and catalog settings",
+      "type": "object",
+      "properties": {
+        "kbzPayAccountName": { "type": "string" },
+        "kbzPayPhone": { "type": "string" },
+        "kbzPayEnabled": { "type": "boolean" },
+        "wavePayAccountName": { "type": "string" },
+        "wavePayPhone": { "type": "string" },
+        "wavePayEnabled": { "type": "boolean" },
+        "paymentContactInfo": { "type": "string" },
+        "defaultChapterCoinCost": { "type": "number" },
+        "supportedLanguages": { "type": "array" },
+        "enabledCategories": { "type": "array" },
+        "maintenanceMode": { "type": "boolean" }
+      }
+    },
+    "AdminAuditLog": {
+      "title": "AdminAuditLog",
+      "description": "Server-side audit log of privileged admin actions",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string" },
+        "action": { "type": "string" },
+        "targetUid": { "type": "string" },
+        "targetId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "action", "createdAt"]
     },
     "LibraryEntry": {
       "title": "LibraryEntry",
@@ -152,13 +269,41 @@
       "schema": "HistoryEntry",
       "description": "Reading history and progress"
     },
+    "/users/{userId}/unlockedChapters/{unlockId}": {
+      "schema": "UnlockedChapter",
+      "description": "Server-written unlocked premium chapter entitlements"
+    },
     "/content/{contentId}": {
       "schema": "ContentItem",
       "description": "Published and draft novels/comics"
     },
     "/content/{contentId}/chapters/{chapterId}": {
       "schema": "ChapterItem",
-      "description": "Chapters for novels/comics"
+      "description": "Chapters metadata and free chapter bodies"
+    },
+    "/content/{contentId}/chapterBodies/{chapterId}": {
+      "schema": "ChapterBody",
+      "description": "Restricted premium chapter text and image payloads"
+    },
+    "/orders/{orderId}": {
+      "schema": "PaymentOrder",
+      "description": "KBZPay / WavePay coin orders"
+    },
+    "/transactions/{txId}": {
+      "schema": "CoinTransaction",
+      "description": "Server-side coin ledger"
+    },
+    "/coinPackages/{packageId}": {
+      "schema": "CoinPackage",
+      "description": "Coin store packages"
+    },
+    "/appSettings/{settingId}": {
+      "schema": "AppSettings",
+      "description": "Global payment and app configuration"
+    },
+    "/adminAuditLogs/{logId}": {
+      "schema": "AdminAuditLog",
+      "description": "Server-side admin action audit trail"
     },
     "/comments/{commentId}": {
       "schema": "Comment",

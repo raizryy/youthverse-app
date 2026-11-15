@@ -24,7 +24,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.aistudio.youthverse.rvzkmq.data.model.ChapterItem
 import com.aistudio.youthverse.rvzkmq.data.model.ContentItem
+import com.aistudio.youthverse.rvzkmq.data.repository.CoinsRepository
 import com.aistudio.youthverse.rvzkmq.data.repository.ContentRepository
 import com.aistudio.youthverse.rvzkmq.data.repository.LibraryRepository
 import com.aistudio.youthverse.rvzkmq.data.repository.SocialRepository
@@ -34,6 +36,7 @@ import com.aistudio.youthverse.rvzkmq.ui.components.formatChapterNumber
 import com.aistudio.youthverse.rvzkmq.ui.theme.AmberGold
 import com.aistudio.youthverse.rvzkmq.ui.theme.CyanAccent
 import com.aistudio.youthverse.rvzkmq.ui.theme.DeepSpaceBackground
+import com.aistudio.youthverse.rvzkmq.ui.theme.SuccessGreen
 import com.aistudio.youthverse.rvzkmq.ui.theme.VioletPrimary
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOf
@@ -47,7 +50,9 @@ fun ContentDetailScreen(
     contentRepository: ContentRepository,
     libraryRepository: LibraryRepository,
     socialRepository: SocialRepository,
+    coinsRepository: CoinsRepository? = null,
     onNavigateToReader: (String, String) -> Unit,
+    onNavigateToCoins: () -> Unit = {},
     onNavigateToAdminEdit: (String) -> Unit,
     onNavigateToAdminAddChapter: (String) -> Unit,
     onBackClick: () -> Unit
@@ -60,10 +65,16 @@ fun ContentDetailScreen(
         isAdmin = userRepository.isUserAdmin(forceRefresh = false)
     }
 
+    val profile by remember(uid) {
+        userRepository.observeProfile().catch { emit(null) }
+    }.collectAsStateWithLifecycle(initialValue = null)
+
     var contentItem by remember { mutableStateOf<ContentItem?>(null) }
     var isLoading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var isUpdatingLibrary by remember { mutableStateOf(false) }
+    var chapterPendingUnlock by remember { mutableStateOf<ChapterItem?>(null) }
+    var isUnlockingChapter by remember { mutableStateOf(false) }
 
     val chapters by remember(contentId, isAdmin) {
         contentRepository.observeChapters(contentId, adminMode = isAdmin).catch { emit(emptyList()) }
@@ -77,11 +88,29 @@ fun ContentDetailScreen(
         else flowOf(emptyList())
     }.collectAsStateWithLifecycle(initialValue = emptyList())
 
+    val unlockedChapterKeys by remember(uid, coinsRepository) {
+        if (uid.isNotBlank() && coinsRepository != null) {
+            coinsRepository.observeUnlockedChapters(uid).catch { emit(emptySet()) }
+        } else {
+            flowOf(emptySet())
+        }
+    }.collectAsStateWithLifecycle(initialValue = emptySet())
+
     val currentEntry = remember(libraryEntries, contentId) {
         libraryEntries.firstOrNull { it.contentId == contentId }
     }
 
     var showReviewDialog by remember { mutableStateOf(false) }
+
+    fun handleChapterClick(chapter: ChapterItem) {
+        val isPremium = chapter.isPremium && chapter.coinCost > 0L
+        val isUnlocked = !isPremium || isAdmin || unlockedChapterKeys.contains("${contentId}_${chapter.id}")
+        if (isUnlocked) {
+            onNavigateToReader(contentId, chapter.id)
+        } else {
+            chapterPendingUnlock = chapter
+        }
+    }
 
     LaunchedEffect(contentId) {
         isLoading = true
@@ -278,7 +307,7 @@ fun ContentDetailScreen(
                                     } else {
                                         chapters.first()
                                     }
-                                    onNavigateToReader(contentId, targetChapter.id)
+                                    handleChapterClick(targetChapter)
                                 }
                             },
                             enabled = chapters.isNotEmpty(),
@@ -413,11 +442,14 @@ fun ContentDetailScreen(
                     }
                 } else {
                     items(chapters, key = { it.id }) { chapter ->
+                        val isPremium = chapter.isPremium && chapter.coinCost > 0L
+                        val isUnlocked = !isPremium || isAdmin || unlockedChapterKeys.contains("${contentId}_${chapter.id}")
+
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 4.dp)
-                                .clickable { onNavigateToReader(contentId, chapter.id) }
+                                .clickable { handleChapterClick(chapter) }
                                 .testTag("chapter_item_${chapter.id}"),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
                         ) {
@@ -443,12 +475,31 @@ fun ContentDetailScreen(
                                         )
                                     }
                                 }
-                                Icon(
-                                    imageVector = Icons.Default.PlayArrow,
-                                    contentDescription = null,
-                                    tint = VioletPrimary,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (isPremium) {
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = if (isUnlocked) SuccessGreen.copy(alpha = 0.2f) else AmberGold.copy(alpha = 0.2f)
+                                        ) {
+                                            Text(
+                                                text = if (isUnlocked) "Unlocked" else "${chapter.coinCost} Coins",
+                                                color = if (isUnlocked) SuccessGreen else AmberGold,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    Icon(
+                                        imageVector = if (!isUnlocked) Icons.Default.Lock else Icons.Default.PlayArrow,
+                                        contentDescription = if (!isUnlocked) "Locked Premium Chapter" else "Read Chapter",
+                                        tint = if (!isUnlocked) AmberGold else VioletPrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -544,6 +595,64 @@ fun ContentDetailScreen(
             onDismiss = { showReviewDialog = false },
             onSubmit = { rating, text ->
                 socialRepository.addReview(contentId, rating, text)
+            }
+        )
+    }
+
+    if (chapterPendingUnlock != null) {
+        val ch = chapterPendingUnlock!!
+        val balance = profile?.coinBalance ?: 0L
+        val hasEnoughCoins = balance >= ch.coinCost
+        AlertDialog(
+            onDismissRequest = { if (!isUnlockingChapter) chapterPendingUnlock = null },
+            title = { Text("Unlock Premium Chapter") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Chapter ${ch.chapterNumber.formatChapterNumber()}: ${ch.title}")
+                    Text("Cost: ${ch.coinCost} Coins", color = AmberGold, fontWeight = FontWeight.Bold)
+                    Text("Your Balance: $balance Coins", color = if (hasEnoughCoins) SuccessGreen else MaterialTheme.colorScheme.error)
+                    if (!hasEnoughCoins) {
+                        Text("You do not have enough coins. Top up via KBZPay or WavePay in YouthVerse Coins.", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                if (hasEnoughCoins && coinsRepository != null) {
+                    Button(
+                        enabled = !isUnlockingChapter,
+                        onClick = {
+                            isUnlockingChapter = true
+                            coroutineScope.launch {
+                                val res = coinsRepository.unlockPremiumChapter(contentId, ch.id)
+                                isUnlockingChapter = false
+                                chapterPendingUnlock = null
+                                res.onSuccess {
+                                    onNavigateToReader(contentId, ch.id)
+                                }.onFailure { err ->
+                                    snackbarHostState.showSnackbar(err.message ?: "Unable to unlock chapter")
+                                }
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = VioletPrimary)
+                    ) {
+                        Text(if (isUnlockingChapter) "Unlocking…" else "Unlock (${ch.coinCost} Coins)")
+                    }
+                } else {
+                    Button(
+                        onClick = {
+                            chapterPendingUnlock = null
+                            onNavigateToCoins()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AmberGold, contentColor = Color.Black)
+                    ) {
+                        Text("Buy Coins", fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !isUnlockingChapter, onClick = { chapterPendingUnlock = null }) {
+                    Text("Cancel")
+                }
             }
         )
     }
