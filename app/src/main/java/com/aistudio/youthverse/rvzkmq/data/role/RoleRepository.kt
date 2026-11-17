@@ -1,6 +1,7 @@
 package com.aistudio.youthverse.rvzkmq.data.role
 
 import android.util.Log
+import com.aistudio.youthverse.rvzkmq.data.remote.cloudflare.CloudflareApiException
 import com.aistudio.youthverse.rvzkmq.data.repository.UserRepository
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -65,7 +66,7 @@ class FirebaseTokenClaimsProvider(
 
 class RoleRepository(
     private val claimsProvider: TokenClaimsProvider = FirebaseTokenClaimsProvider(),
-    private val adminGateway: AdminGateway = FirebaseAdminGateway(),
+    private val adminGateway: AdminGateway = ConfiguredAdminGateway(),
     private val authService: AdminAuthorizationService = AdminAuthorizationService(),
     private val userRepository: UserRepository? = null
 ) {
@@ -119,7 +120,11 @@ class RoleRepository(
             if (serverResult.isFailure) {
                 val err = serverResult.exceptionOrNull()
                 Log.w(TAG, "stage=ROLE_SERVER_VERIFY status=FAILED errorType=${err?.javaClass?.simpleName}")
+                val cfErr = err as? CloudflareApiException
                 val isPermissionIssue = err is SecurityException ||
+                    cfErr?.httpStatus == 401 ||
+                    cfErr?.httpStatus == 403 ||
+                    cfErr?.code in setOf("unauthenticated", "permission-denied") ||
                     err?.message?.contains("permission", ignoreCase = true) == true ||
                     err?.message?.contains("revoked", ignoreCase = true) == true ||
                     err?.message?.contains("unauthenticated", ignoreCase = true) == true ||

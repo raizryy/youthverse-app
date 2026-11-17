@@ -304,7 +304,7 @@ test(
       { bearer: adminToken }
     );
 
-    // Seed target social, library, history, unlockedChapters & historical order/transaction
+    // Seed target social, library, history, unlockedChapters & historical transaction
     await fixture.firestore.setDocument("comments/cmt_t1", { contentId: "series_target", userId: "reader_e1", text: "c1" });
     await fixture.firestore.setDocument("comments/cmt_keep", { contentId: "series_keep", userId: "reader_e1", text: "keep" });
     await fixture.firestore.setDocument("reviews/rev_t1", { contentId: "series_target", userId: "reader_e1", rating: 5 });
@@ -440,7 +440,7 @@ test(
     assert.equal(step1.json.deleted, false);
     assert.equal(step1.json.completed, false);
     assert.equal(step1.json.hasMore, true);
-    assert.ok(step1.json.jobId === "del_content_series_large");
+    assert.equal(step1.json.jobId, "del_content_series_large");
     assert.ok(step1.json.cursor);
 
     // Parent content STILL retained while dependent cleanup is incomplete, AND locked (deleting: true)
@@ -513,7 +513,7 @@ test(
       403
     );
 
-    // Release simulated active lease (e.g. Worker finished/expired) & simulate interrupted retryable failure state
+    // Simulate interrupted retryable failure state (lease released)
     await fixture.firestore.updateDocument("deletionJobs/content_series_large", {
       status: "FAILED_RETRYABLE",
       leaseExpiresAtMs: 0,

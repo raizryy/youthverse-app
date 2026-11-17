@@ -1,5 +1,7 @@
 package com.aistudio.youthverse.rvzkmq.data.role
 
+import com.aistudio.youthverse.rvzkmq.data.remote.cloudflare.CloudflareApiClient
+import com.aistudio.youthverse.rvzkmq.data.remote.cloudflare.CloudflareBackendProvider
 import com.google.firebase.functions.FirebaseFunctions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.tasks.await
@@ -51,6 +53,46 @@ class FirebaseAdminGateway(
             Result.failure(e)
         }
     }
+}
+
+class CloudflareAdminGateway(
+    private val clientProvider: () -> CloudflareApiClient = { CloudflareBackendProvider.getOrCreateClient() }
+) : AdminGateway {
+
+    override suspend fun verifyServerAdminAccess(): Result<Boolean> {
+        val result = clientProvider().verifyAdminAccess()
+        return result.toKotlinResult().mapCatching { body ->
+            if (!body.authorized) {
+                throw SecurityException("Server rejected administrator verification.")
+            }
+            true
+        }
+    }
+
+    override suspend fun bootstrapInitialAdmin(): Result<Unit> {
+        val result = clientProvider().bootstrapInitialAdmin()
+        return result.toKotlinResult().mapCatching { body ->
+            if (!body.bootstrapped) {
+                throw IllegalStateException("Bootstrap did not succeed on the server.")
+            }
+        }
+    }
+}
+
+class ConfiguredAdminGateway(
+    private val useCloudflareBackend: () -> Boolean = { CloudflareBackendProvider.isCloudflareEnabled() },
+    private val cloudflareGateway: AdminGateway = CloudflareAdminGateway(),
+    private val firebaseGateway: AdminGateway = FirebaseAdminGateway()
+) : AdminGateway {
+
+    private fun activeGateway(): AdminGateway =
+        if (useCloudflareBackend()) cloudflareGateway else firebaseGateway
+
+    override suspend fun verifyServerAdminAccess(): Result<Boolean> =
+        activeGateway().verifyServerAdminAccess()
+
+    override suspend fun bootstrapInitialAdmin(): Result<Unit> =
+        activeGateway().bootstrapInitialAdmin()
 }
 
 class AdminAuthorizationService {

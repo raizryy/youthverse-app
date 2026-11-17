@@ -140,9 +140,10 @@ fun AdminPaymentsScreen(
                             items(filteredOrders, key = { it.id }) { order ->
                                 OrderAdminCard(
                                     order = order,
+                                    actionsEnabled = !isProcessing,
                                     onPreviewReceipt = { url -> receiptPreviewUrl = url },
-                                    onApprove = { reviewTarget = order to true },
-                                    onReject = { reviewTarget = order to false }
+                                    onApprove = { if (!isProcessing) reviewTarget = order to true },
+                                    onReject = { if (!isProcessing) reviewTarget = order to false }
                                 )
                             }
                         }
@@ -284,6 +285,7 @@ fun AdminPaymentsScreen(
                 Button(
                     enabled = !isProcessing,
                     onClick = {
+                        if (isProcessing) return@Button
                         if (!isApprove && note.isBlank()) return@Button
                         isProcessing = true
                         scope.launch {
@@ -339,6 +341,7 @@ fun AdminPaymentsScreen(
 @Composable
 private fun OrderAdminCard(
     order: PaymentOrder,
+    actionsEnabled: Boolean = true,
     onPreviewReceipt: (String) -> Unit,
     onApprove: () -> Unit,
     onReject: () -> Unit
@@ -397,10 +400,11 @@ private fun OrderAdminCard(
 
             if (order.status == "PENDING") {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = onReject, modifier = Modifier.weight(1f)) {
+                    OutlinedButton(enabled = actionsEnabled, onClick = onReject, modifier = Modifier.weight(1f)) {
                         Text("Reject", color = ErrorRed)
                     }
                     Button(
+                        enabled = actionsEnabled,
                         onClick = onApprove,
                         colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen),
                         modifier = Modifier.weight(1f)

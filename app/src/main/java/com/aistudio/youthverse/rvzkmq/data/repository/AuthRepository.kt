@@ -2,6 +2,13 @@ package com.aistudio.youthverse.rvzkmq.data.repository
 
 import android.util.Log
 import com.aistudio.youthverse.rvzkmq.data.model.UserProfile
+import com.aistudio.youthverse.rvzkmq.data.remote.cloudflare.ClaimUsernameRequest
+import com.aistudio.youthverse.rvzkmq.data.remote.cloudflare.CloudflareApiClient
+import com.aistudio.youthverse.rvzkmq.data.remote.cloudflare.CloudflareApiException
+import com.aistudio.youthverse.rvzkmq.data.remote.cloudflare.CloudflareBackendProvider
+import com.aistudio.youthverse.rvzkmq.data.remote.cloudflare.RegisterWithUsernameRequest
+import com.aistudio.youthverse.rvzkmq.data.remote.cloudflare.ResetPasswordByUsernameRequest
+import com.aistudio.youthverse.rvzkmq.data.remote.cloudflare.SignInWithUsernameRequest
 import com.aistudio.youthverse.rvzkmq.data.role.AdminConstants
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseNetworkException
@@ -173,6 +180,98 @@ class FirebaseUsernameAuthGateway(
     }
 }
 
+class CloudflareUsernameAuthGateway(
+    private val clientProvider: () -> CloudflareApiClient = { CloudflareBackendProvider.getOrCreateClient() }
+) : UsernameAuthGateway {
+
+    override suspend fun registerWithUsername(
+        username: String,
+        email: String,
+        password: String,
+        preferredLanguage: String
+    ): Result<UsernameRegistrationToken> {
+        val result = clientProvider().registerWithUsername(
+            RegisterWithUsernameRequest(
+                username = username.trim(),
+                email = email.trim(),
+                password = password,
+                preferredLanguage = preferredLanguage
+            )
+        )
+        return result.toKotlinResult().mapCatching { body ->
+            val customToken = body.customToken?.takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("Account creation did not return a sign-in token.")
+            val uid = body.uid?.takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("Account creation did not return a user identifier.")
+            val savedUsername = body.username?.takeIf { it.isNotBlank() } ?: username.trim()
+            UsernameRegistrationToken(uid = uid, username = savedUsername, customToken = customToken)
+        }
+    }
+
+    override suspend fun signInWithUsername(
+        username: String,
+        password: String
+    ): Result<UsernameLoginToken> {
+        val result = clientProvider().signInWithUsername(
+            SignInWithUsernameRequest(
+                username = username.trim(),
+                password = password
+            )
+        )
+        return result.toKotlinResult().mapCatching { body ->
+            val customToken = body.customToken?.takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("Invalid username or password.")
+            val resolvedUsername = body.username?.takeIf { it.isNotBlank() } ?: username.trim()
+            UsernameLoginToken(username = resolvedUsername, customToken = customToken)
+        }
+    }
+
+    override suspend fun claimUsername(username: String): Result<String> {
+        val result = clientProvider().claimUsername(
+            ClaimUsernameRequest(username = username.trim())
+        )
+        return result.toKotlinResult().map { body ->
+            body.username?.takeIf { it.isNotBlank() } ?: username.trim()
+        }
+    }
+
+    override suspend fun requestPasswordResetByUsername(username: String): Result<Unit> {
+        return clientProvider().requestPasswordResetByUsername(
+            ResetPasswordByUsernameRequest(username = username.trim())
+        ).toKotlinResult().map { Unit }
+    }
+}
+
+class ConfiguredUsernameAuthGateway(
+    private val useCloudflareBackend: () -> Boolean = { CloudflareBackendProvider.isCloudflareEnabled() },
+    private val cloudflareGateway: UsernameAuthGateway = CloudflareUsernameAuthGateway(),
+    private val firebaseGateway: UsernameAuthGateway = FirebaseUsernameAuthGateway()
+) : UsernameAuthGateway {
+
+    private fun activeGateway(): UsernameAuthGateway =
+        if (useCloudflareBackend()) cloudflareGateway else firebaseGateway
+
+    override suspend fun registerWithUsername(
+        username: String,
+        email: String,
+        password: String,
+        preferredLanguage: String
+    ): Result<UsernameRegistrationToken> =
+        activeGateway().registerWithUsername(username, email, password, preferredLanguage)
+
+    override suspend fun signInWithUsername(
+        username: String,
+        password: String
+    ): Result<UsernameLoginToken> =
+        activeGateway().signInWithUsername(username, password)
+
+    override suspend fun claimUsername(username: String): Result<String> =
+        activeGateway().claimUsername(username)
+
+    override suspend fun requestPasswordResetByUsername(username: String): Result<Unit> =
+        activeGateway().requestPasswordResetByUsername(username)
+}
+
 object AuthValidator {
     const val MIN_USERNAME_LENGTH = 3
     const val MAX_USERNAME_LENGTH = 20
@@ -267,12 +366,12 @@ object AuthValidator {
 class AuthRepository(
     private val auth: FirebaseAuth,
     private val userRepository: UserRepository,
-    private val usernameAuthGateway: UsernameAuthGateway = FirebaseUsernameAuthGateway()
+    private val usernameAuthGateway: UsernameAuthGateway = ConfiguredUsernameAuthGateway()
 ) {
     constructor(userRepository: UserRepository) : this(
         auth = Firebase.auth,
         userRepository = userRepository,
-        usernameAuthGateway = FirebaseUsernameAuthGateway()
+        usernameAuthGateway = ConfiguredUsernameAuthGateway()
     )
 
     val currentUser: FirebaseUser?
@@ -729,6 +828,10 @@ class AuthRepository(
             }
         }
 
+        if (error is CloudflareApiException) {
+            return mapCloudflareAuthException(error)
+        }
+
         if (error is FirebaseFunctionsException) {
             return mapFunctionsException(error)
         }
@@ -775,6 +878,30 @@ class AuthRepository(
                 rawMsg ?: "Authentication service configuration is incomplete on the server."
             FirebaseFunctionsException.Code.UNAVAILABLE,
             FirebaseFunctionsException.Code.DEADLINE_EXCEEDED ->
+                "Could not reach authentication server. Check your internet connection and try again."
+            else ->
+                rawMsg ?: "Authentication request failed. Please try again."
+        }
+    }
+
+    private fun mapCloudflareAuthException(error: CloudflareApiException): String {
+        val rawMsg = error.message.takeIf { it.isNotBlank() && it.length < 180 }
+        return when (error.code) {
+            "unauthenticated" ->
+                rawMsg ?: "Invalid username or password."
+            "already-exists" ->
+                rawMsg ?: "That username or email is already registered."
+            "invalid-argument" ->
+                rawMsg ?: "Please check your username, email, and password."
+            "permission-denied" ->
+                rawMsg ?: "This action is not permitted for this account."
+            "resource-exhausted" ->
+                "Too many authentication attempts. Please wait a moment and try again."
+            "not-found" ->
+                "Authentication service endpoint was not found. Check backend configuration."
+            "failed-precondition" ->
+                rawMsg ?: "Authentication preconditions were not met."
+            "unavailable", "deadline-exceeded" ->
                 "Could not reach authentication server. Check your internet connection and try again."
             else ->
                 rawMsg ?: "Authentication request failed. Please try again."

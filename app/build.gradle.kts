@@ -13,6 +13,18 @@ android {
   namespace = "com.aistudio.youthverse.rvzkmq"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
+  val debugApiBaseUrl = (project.findProperty("YOUTHVERSE_DEBUG_API_BASE_URL") as String?)
+    ?: System.getenv("YOUTHVERSE_DEBUG_API_BASE_URL")
+    ?: "http://10.0.2.2:8787/"
+  val releaseApiBaseUrl = (project.findProperty("YOUTHVERSE_PROD_API_BASE_URL") as String?)
+    ?: System.getenv("YOUTHVERSE_PROD_API_BASE_URL")
+    ?: ""
+  val useCloudflareBackend = (
+    (project.findProperty("YOUTHVERSE_USE_CLOUDFLARE_BACKEND") as String?)
+      ?: System.getenv("YOUTHVERSE_USE_CLOUDFLARE_BACKEND")
+      ?: "false"
+    ).toBooleanStrictOrNull() ?: false
+
   defaultConfig {
     applicationId = "com.aistudio.youthverse.rvzkmq"
     minSdk = 24
@@ -21,6 +33,7 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    buildConfigField("boolean", "USE_CLOUDFLARE_BACKEND", useCloudflareBackend.toString())
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -46,11 +59,13 @@ android {
       isCrunchPngs = false
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      buildConfigField("String", "YOUTHVERSE_API_BASE_URL", "\"${releaseApiBaseUrl.replace("\"", "\\\"")}\"")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      buildConfigField("String", "YOUTHVERSE_API_BASE_URL", "\"${debugApiBaseUrl.replace("\"", "\\\"")}\"")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
@@ -107,7 +122,7 @@ dependencies {
   // implementation(libs.androidx.room.ktx)
   // implementation(libs.androidx.room.runtime)
   implementation(libs.coil.compose)
-  // implementation(libs.converter.moshi)
+  implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
   implementation(libs.firebase.firestore)
   implementation(libs.firebase.functions)
@@ -121,15 +136,16 @@ dependencies {
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   // implementation(libs.logging.interceptor)
-  // implementation(libs.moshi.kotlin)
+  implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
   // implementation(libs.play.services.location)
-  // implementation(libs.retrofit)
+  implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
+  testImplementation(libs.mockwebserver)
   testImplementation(libs.robolectric)
   androidTestImplementation(platform(libs.androidx.compose.bom))
   androidTestImplementation(libs.androidx.compose.ui.test.junit4)

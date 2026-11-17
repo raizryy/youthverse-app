@@ -251,10 +251,15 @@ fun MangaReaderScreen(
                                     isUnlocking = true
                                     unlockError = null
                                     coroutineScope.launch {
-                                        val res = coinsRepository.unlockPremiumChapter(contentId, currentChapterId)
+                                        val res = coinsRepository.unlockChapterDetailed(contentId, currentChapterId)
                                         isUnlocking = false
-                                        res.onSuccess {
-                                            reloadNonce++
+                                        res.onSuccess { unlocked ->
+                                            if (unlocked.imageUrls.isNotEmpty() && chapterMeta != null) {
+                                                currentChapter = chapterMeta.copy(imageUrls = unlocked.imageUrls)
+                                                isLockedPremium = false
+                                            } else {
+                                                reloadNonce++
+                                            }
                                         }.onFailure { err ->
                                             unlockError = err.message ?: "Unable to unlock chapter."
                                         }

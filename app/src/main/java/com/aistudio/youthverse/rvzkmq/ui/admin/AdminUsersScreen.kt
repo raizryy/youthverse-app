@@ -263,9 +263,13 @@ fun AdminUsersScreen(
     // Coin Adjustment Dialog
     if (coinAdjustTarget != null) {
         val target = coinAdjustTarget!!
-        var deltaText by remember { mutableStateOf("") }
-        var isCredit by remember { mutableStateOf(true) }
-        var reason by remember { mutableStateOf("") }
+        var deltaText by remember(target.uid, target.id) { mutableStateOf("") }
+        var isCredit by remember(target.uid, target.id) { mutableStateOf(true) }
+        var reason by remember(target.uid, target.id) { mutableStateOf("") }
+        var dialogError by remember(target.uid, target.id) { mutableStateOf<String?>(null) }
+        var pendingIdempotencyKey by remember(target.uid, target.id) {
+            mutableStateOf(AdminRepository.newCoinAdjustmentIdempotencyKey())
+        }
         AlertDialog(
             onDismissRequest = { if (!isProcessingAction) coinAdjustTarget = null },
             title = { Text("Adjust Coins (${target.displayName.ifBlank { target.email }})") },
@@ -275,18 +279,37 @@ fun AdminUsersScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = isCredit,
-                            onClick = { isCredit = true },
+                            onClick = {
+                                if (!isCredit) {
+                                    isCredit = true
+                                    pendingIdempotencyKey = AdminRepository.newCoinAdjustmentIdempotencyKey()
+                                    dialogError = null
+                                }
+                            },
                             label = { Text("+ Credit") }
                         )
                         FilterChip(
                             selected = !isCredit,
-                            onClick = { isCredit = false },
+                            onClick = {
+                                if (isCredit) {
+                                    isCredit = false
+                                    pendingIdempotencyKey = AdminRepository.newCoinAdjustmentIdempotencyKey()
+                                    dialogError = null
+                                }
+                            },
                             label = { Text("- Deduct") }
                         )
                     }
                     OutlinedTextField(
                         value = deltaText,
-                        onValueChange = { deltaText = it.filter { ch -> ch.isDigit() } },
+                        onValueChange = {
+                            val filtered = it.filter { ch -> ch.isDigit() }
+                            if (filtered != deltaText) {
+                                deltaText = filtered
+                                pendingIdempotencyKey = AdminRepository.newCoinAdjustmentIdempotencyKey()
+                                dialogError = null
+                            }
+                        },
                         label = { Text("Amount (Coins)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
@@ -294,11 +317,24 @@ fun AdminUsersScreen(
                     )
                     OutlinedTextField(
                         value = reason,
-                        onValueChange = { reason = it },
+                        onValueChange = {
+                            if (it != reason) {
+                                reason = it
+                                pendingIdempotencyKey = AdminRepository.newCoinAdjustmentIdempotencyKey()
+                                dialogError = null
+                            }
+                        },
                         label = { Text("Reason *") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    dialogError?.let { err ->
+                        Text(
+                            text = err,
+                            color = ErrorRed,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -306,23 +342,38 @@ fun AdminUsersScreen(
                     enabled = !isProcessingAction,
                     onClick = {
                         val absAmount = deltaText.toIntOrNull() ?: 0
-                        if (absAmount <= 0 || reason.isBlank()) return@Button
+                        if (absAmount <= 0 || reason.isBlank()) {
+                            dialogError = "Please enter a positive coin amount and reason."
+                            return@Button
+                        }
                         val signedDelta = if (isCredit) absAmount else -absAmount
                         isProcessingAction = true
+                        dialogError = null
                         scope.launch {
-                            val res = adminRepository.updateUserCoins(target.uid.ifBlank { target.id }, signedDelta, reason.trim())
+                            val res = adminRepository.updateUserCoins(
+                                targetUid = target.uid.ifBlank { target.id },
+                                deltaCoins = signedDelta,
+                                reason = reason.trim(),
+                                idempotencyKey = pendingIdempotencyKey
+                            )
                             isProcessingAction = false
-                            coinAdjustTarget = null
                             res.onSuccess { newBal ->
+                                coinAdjustTarget = null
                                 snackbarHostState.showSnackbar("Updated balance to $newBal Coins")
                             }.onFailure { err ->
-                                snackbarHostState.showSnackbar(err.message ?: "Failed to adjust coins")
+                                dialogError = err.message ?: "Failed to adjust coins. Tap Retry to safely reuse this request key."
                             }
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = VioletPrimary)
                 ) {
-                    Text(if (isProcessingAction) "Saving…" else "Apply")
+                    Text(
+                        when {
+                            isProcessingAction -> "Saving…"
+                            dialogError != null -> "Retry"
+                            else -> "Apply"
+                        }
+                    )
                 }
             },
             dismissButton = {

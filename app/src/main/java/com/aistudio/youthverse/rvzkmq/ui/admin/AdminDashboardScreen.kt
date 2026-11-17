@@ -19,7 +19,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aistudio.youthverse.rvzkmq.data.model.ContentItem
+import com.aistudio.youthverse.rvzkmq.data.remote.cloudflare.CloudflareBackendProvider
 import com.aistudio.youthverse.rvzkmq.data.repository.AdminRepository
+import com.aistudio.youthverse.rvzkmq.data.repository.CascadeDeletionPhase
 import com.aistudio.youthverse.rvzkmq.data.repository.ContentRepository
 import com.aistudio.youthverse.rvzkmq.ui.components.CategoryChip
 import com.aistudio.youthverse.rvzkmq.ui.components.EmptyStateView
@@ -61,6 +63,8 @@ fun AdminDashboardScreen(
     val allChaptersSummary by remember(adminRepository) {
         adminRepository?.observeAllChaptersSummaryForAdmin()?.catch { emit(emptyList()) } ?: flowOf(emptyList())
     }.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val deletionProgress by contentRepository.deletionProgress.collectAsStateWithLifecycle()
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("ALL") }
@@ -325,7 +329,11 @@ fun AdminDashboardScreen(
                                     Text("Edit", color = VioletPrimary)
                                 }
                                 IconButton(
-                                    onClick = { itemToDelete = item },
+                                    onClick = {
+                                        deleteError = null
+                                        contentRepository.clearDeletionProgress()
+                                        itemToDelete = item
+                                    },
                                     modifier = Modifier.testTag("admin_del_btn_${item.id}")
                                 ) {
                                     Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
@@ -340,12 +348,33 @@ fun AdminDashboardScreen(
 
     if (itemToDelete != null) {
         val target = itemToDelete!!
+        val activeProgress = deletionProgress?.takeIf { it.contentId == target.id }
         AlertDialog(
-            onDismissRequest = { if (!isDeleting) { itemToDelete = null; deleteError = null } },
+            onDismissRequest = {
+                if (!isDeleting) {
+                    itemToDelete = null
+                    deleteError = null
+                    contentRepository.clearDeletionProgress()
+                }
+            },
             title = { Text("Delete Series?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Are you sure you want to permanently delete '${target.title}' and all its chapters, comments, and reviews? This cannot be undone.")
+                    if (isDeleting && activeProgress != null) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        val stageLabel = when (activeProgress.phase) {
+                            CascadeDeletionPhase.RETRYING -> "Retrying stage '${activeProgress.stage}'…"
+                            CascadeDeletionPhase.IN_PROGRESS -> "Cleaning '${activeProgress.stage}' (${activeProgress.totalDeletedCount} docs removed)…"
+                            CascadeDeletionPhase.COMPLETED -> "Cleanup complete (${activeProgress.totalDeletedCount} docs removed)."
+                            else -> "Starting cleanup…"
+                        }
+                        Text(
+                            text = stageLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CyanAccent
+                        )
+                    }
                     deleteError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             },
@@ -355,11 +384,20 @@ fun AdminDashboardScreen(
                     onClick = {
                         if (!isDeleting) coroutineScope.launch {
                             isDeleting = true
-                            val result = adminRepository?.deleteSeries(target.id)
-                                ?: contentRepository.deleteContent(target.id)
+                            deleteError = null
+                            val result = if (CloudflareBackendProvider.isCloudflareEnabled()) {
+                                contentRepository.deleteContent(target.id)
+                            } else {
+                                adminRepository?.deleteSeries(target.id)
+                                    ?: contentRepository.deleteContent(target.id)
+                            }
                             isDeleting = false
-                            result.onSuccess { itemToDelete = null }
-                                .onFailure { deleteError = it.message ?: "Unable to delete this title. Please try again." }
+                            result.onSuccess {
+                                itemToDelete = null
+                                contentRepository.clearDeletionProgress()
+                            }.onFailure {
+                                deleteError = it.message ?: "Unable to delete this title. Please try again."
+                            }
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
@@ -368,7 +406,14 @@ fun AdminDashboardScreen(
                 }
             },
             dismissButton = {
-                TextButton(enabled = !isDeleting, onClick = { itemToDelete = null; deleteError = null }) {
+                TextButton(
+                    enabled = !isDeleting,
+                    onClick = {
+                        itemToDelete = null
+                        deleteError = null
+                        contentRepository.clearDeletionProgress()
+                    }
+                ) {
                     Text("Cancel")
                 }
             }
