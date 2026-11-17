@@ -6,6 +6,7 @@ sealed class RoleState {
     data class Admin(
         val uid: String,
         val email: String,
+        val username: String = AdminConstants.AUTHORIZED_ADMIN_USERNAME,
         val isInitialAdmin: Boolean,
         val serverVerified: Boolean
     ) : RoleState()
@@ -13,6 +14,7 @@ sealed class RoleState {
     data class User(
         val uid: String,
         val email: String,
+        val username: String = "",
         val canBootstrapInitialAdmin: Boolean = false
     ) : RoleState()
 

@@ -1,6 +1,7 @@
 package com.aistudio.youthverse.rvzkmq.data.role
 
 import android.util.Log
+import com.aistudio.youthverse.rvzkmq.data.repository.UserRepository
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
@@ -13,7 +14,8 @@ import kotlinx.coroutines.tasks.await
 
 data class RoleUser(
     val uid: String,
-    val email: String = ""
+    val email: String = "",
+    val usernameLower: String? = null
 )
 
 interface TokenClaimsProvider {
@@ -25,7 +27,10 @@ interface TokenClaimsProvider {
 class FirebaseTokenClaimsProvider(
     private val auth: FirebaseAuth = Firebase.auth
 ) : TokenClaimsProvider {
-    private fun FirebaseUser.toRoleUser(): RoleUser = RoleUser(uid = uid, email = email.orEmpty())
+    private fun FirebaseUser.toRoleUser(): RoleUser = RoleUser(
+        uid = uid,
+        email = email.orEmpty()
+    )
 
     override val currentUser: RoleUser?
         get() = auth.currentUser?.toRoleUser()
@@ -61,7 +66,8 @@ class FirebaseTokenClaimsProvider(
 class RoleRepository(
     private val claimsProvider: TokenClaimsProvider = FirebaseTokenClaimsProvider(),
     private val adminGateway: AdminGateway = FirebaseAdminGateway(),
-    private val authService: AdminAuthorizationService = AdminAuthorizationService()
+    private val authService: AdminAuthorizationService = AdminAuthorizationService(),
+    private val userRepository: UserRepository? = null
 ) {
     fun observeAuthTokenUpdates(): Flow<RoleUser?> = claimsProvider.observeTokenChanges()
 
@@ -81,14 +87,30 @@ class RoleRepository(
             )
         }
 
+        val resolvedUsernameLower = user.usernameLower ?: runCatching {
+            userRepository?.getCurrentUsernameLower()
+        }.getOrNull()
+
+        val matchesAuthorizedIdentity = authService.matchesAuthorizedAdminIdentity(
+            uid = user.uid,
+            email = user.email,
+            usernameLower = resolvedUsernameLower
+        )
         val hasAdminClaim = authService.hasAdminClaim(claims)
-        if (!hasAdminClaim) {
-            val isInitialUid = user.uid == AdminConstants.INITIAL_ADMIN_UID
-            Log.d(TAG, "stage=ROLE_EVALUATION role=USER isInitialUid=$isInitialUid")
+
+        if (!hasAdminClaim || !matchesAuthorizedIdentity) {
+            val canBootstrap = user.uid == AdminConstants.AUTHORIZED_ADMIN_UID &&
+                user.email.trim().lowercase() == AdminConstants.AUTHORIZED_ADMIN_EMAIL &&
+                !hasAdminClaim
+            Log.d(
+                TAG,
+                "stage=ROLE_EVALUATION role=USER identityMatch=$matchesAuthorizedIdentity canBootstrap=$canBootstrap"
+            )
             return RoleState.User(
                 uid = user.uid,
                 email = user.email,
-                canBootstrapInitialAdmin = isInitialUid
+                username = resolvedUsernameLower.orEmpty(),
+                canBootstrapInitialAdmin = canBootstrap
             )
         }
 
@@ -100,7 +122,9 @@ class RoleRepository(
                 val isPermissionIssue = err is SecurityException ||
                     err?.message?.contains("permission", ignoreCase = true) == true ||
                     err?.message?.contains("revoked", ignoreCase = true) == true ||
-                    err?.message?.contains("unauthenticated", ignoreCase = true) == true
+                    err?.message?.contains("unauthenticated", ignoreCase = true) == true ||
+                    err?.message?.contains("mismatch", ignoreCase = true) == true ||
+                    err?.message?.contains("restricted", ignoreCase = true) == true
                 return if (isPermissionIssue) {
                     RoleState.Unauthorized("Administrator access could not be verified or was revoked.")
                 } else {
@@ -116,7 +140,8 @@ class RoleRepository(
         return RoleState.Admin(
             uid = user.uid,
             email = user.email,
-            isInitialAdmin = user.uid == AdminConstants.INITIAL_ADMIN_UID,
+            username = AdminConstants.AUTHORIZED_ADMIN_USERNAME,
+            isInitialAdmin = true,
             serverVerified = verifyWithServer
         )
     }
@@ -126,8 +151,12 @@ class RoleRepository(
     suspend fun bootstrapInitialAdmin(): Result<RoleState> {
         val user = claimsProvider.currentUser
             ?: return Result.failure(IllegalStateException("Sign in is required."))
-        if (user.uid != AdminConstants.INITIAL_ADMIN_UID) {
-            return Result.failure(SecurityException("Only the initial administrator UID can perform bootstrap."))
+        if (user.uid != AdminConstants.AUTHORIZED_ADMIN_UID ||
+            user.email.trim().lowercase() != AdminConstants.AUTHORIZED_ADMIN_EMAIL
+        ) {
+            return Result.failure(
+                SecurityException("Only the authorized administrator account (${AdminConstants.AUTHORIZED_ADMIN_USERNAME}) can perform bootstrap.")
+            )
         }
         val res = adminGateway.bootstrapInitialAdmin()
         if (res.isFailure) {

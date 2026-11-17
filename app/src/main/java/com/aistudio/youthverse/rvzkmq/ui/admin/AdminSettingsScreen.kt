@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aistudio.youthverse.rvzkmq.data.model.AppSettings
 import com.aistudio.youthverse.rvzkmq.data.repository.AdminRepository
+import com.aistudio.youthverse.rvzkmq.data.role.AdminConstants
 import com.aistudio.youthverse.rvzkmq.data.role.RoleState
 import com.aistudio.youthverse.rvzkmq.ui.components.CategoryChip
 import com.aistudio.youthverse.rvzkmq.ui.components.YouthVerseTopBar
@@ -89,7 +90,7 @@ fun AdminSettingsScreen(
                         )
                     }
                     Text(
-                        text = "UID: ${roleState.uid}\nClaims: admin=true, role=admin • Server Check: ${if (roleState.serverVerified) "PASSED" else "PENDING"}",
+                        text = "Username: @${AdminConstants.AUTHORIZED_ADMIN_USERNAME} (${AdminConstants.AUTHORIZED_ADMIN_EMAIL})\nUID: ${roleState.uid}\nClaims: admin=true, role=admin • Server Check: ${if (roleState.serverVerified) "PASSED" else "PENDING"}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

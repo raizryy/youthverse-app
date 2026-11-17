@@ -4,6 +4,10 @@ import { initializeApp, deleteApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { getFirestore } from "firebase-admin/firestore";
 import {
+  AUTHORIZED_ADMIN_UID,
+  AUTHORIZED_ADMIN_EMAIL,
+  AUTHORIZED_ADMIN_USERNAME,
+  AUTHORIZED_ADMIN_USERNAME_LOWER,
   INITIAL_ADMIN_UID,
   bootstrapInitialAdminHandler,
   verifyAdminAccessHandler,
@@ -68,21 +72,64 @@ beforeEach(async () => {
   }
 });
 
-async function seedUser(uid, email, claims = null) {
+async function seedAuthorizedAdmin(claims = { admin: true, role: "admin" }) {
+  await adminAuth.createUser({
+    uid: AUTHORIZED_ADMIN_UID,
+    email: AUTHORIZED_ADMIN_EMAIL,
+    password: "Password123!",
+    emailVerified: true,
+    displayName: AUTHORIZED_ADMIN_USERNAME,
+  });
+  if (claims) {
+    await adminAuth.setCustomUserClaims(AUTHORIZED_ADMIN_UID, claims);
+  }
+  await adminDb.collection("usernames").doc(AUTHORIZED_ADMIN_USERNAME_LOWER).set({
+    username: AUTHORIZED_ADMIN_USERNAME,
+    usernameLower: AUTHORIZED_ADMIN_USERNAME_LOWER,
+    uid: AUTHORIZED_ADMIN_UID,
+    createdAt: new Date(),
+  });
+  await adminDb.collection("users").doc(AUTHORIZED_ADMIN_UID).set({
+    uid: AUTHORIZED_ADMIN_UID,
+    username: AUTHORIZED_ADMIN_USERNAME,
+    usernameLower: AUTHORIZED_ADMIN_USERNAME_LOWER,
+    email: AUTHORIZED_ADMIN_EMAIL,
+    displayName: AUTHORIZED_ADMIN_USERNAME,
+    role: claims?.admin ? "ADMIN" : "USER",
+    provider: "password",
+    preferredLanguage: "my",
+    coinBalance: 0,
+    accountStatus: "ACTIVE",
+    createdAt: new Date(),
+  });
+}
+
+async function seedUser(uid, email, claims = null, username = null) {
   await adminAuth.createUser({
     uid,
     email,
     password: "Password123!",
     emailVerified: true,
-    displayName: email.split("@")[0],
+    displayName: username || email.split("@")[0],
   });
   if (claims) {
     await adminAuth.setCustomUserClaims(uid, claims);
   }
+  const usernameLower = username ? username.toLowerCase() : null;
+  if (usernameLower) {
+    await adminDb.collection("usernames").doc(usernameLower).set({
+      username,
+      usernameLower,
+      uid,
+      createdAt: new Date(),
+    });
+  }
   await adminDb.collection("users").doc(uid).set({
     uid,
+    username: username || "",
+    usernameLower: usernameLower || "",
     email,
-    displayName: email.split("@")[0],
+    displayName: username || email.split("@")[0],
     role: claims?.admin ? "ADMIN" : "USER",
     provider: "password",
     preferredLanguage: "en",
@@ -93,48 +140,67 @@ async function seedUser(uid, email, claims = null) {
 }
 
 test(
-  "Bootstrap initial admin requires exact UID, existing Auth user, and locks after completion",
+  "Bootstrap initial admin requires exact UID + exact authorized email and locks after completion",
   { skip: !EMULATOR_REQUIRED },
   async () => {
-    // 1. Fails cleanly if INITIAL_ADMIN_UID does not exist in Firebase Auth
+    // 1. Fails cleanly if AUTHORIZED_ADMIN_UID does not exist in Firebase Auth
     await assert.rejects(
       bootstrapInitialAdminHandler({
-        auth: { uid: INITIAL_ADMIN_UID, token: {} },
+        auth: { uid: INITIAL_ADMIN_UID, token: { email: AUTHORIZED_ADMIN_EMAIL } },
         adminAuth,
         adminDb,
       }),
       { code: "failed-precondition" }
     );
 
-    // 2. Non-initial user cannot trigger bootstrap
+    // 2. Non-initial user cannot trigger bootstrap even with matching email
     await seedUser("regular_uid", "user@example.com");
     await assert.rejects(
       bootstrapInitialAdminHandler({
-        auth: { uid: "regular_uid", token: {} },
+        auth: { uid: "regular_uid", token: { email: AUTHORIZED_ADMIN_EMAIL } },
         adminAuth,
         adminDb,
       }),
       { code: "permission-denied" }
     );
 
-    // 3. Provision INITIAL_ADMIN_UID in Auth and run bootstrap
-    await seedUser(INITIAL_ADMIN_UID, "owner@youthverse.app");
+    // 3. Initial UID with WRONG email is rejected
+    await seedUser(AUTHORIZED_ADMIN_UID, "wrong-owner@example.com");
+    await assert.rejects(
+      bootstrapInitialAdminHandler({
+        auth: { uid: AUTHORIZED_ADMIN_UID, token: { email: "wrong-owner@example.com" } },
+        adminAuth,
+        adminDb,
+      }),
+      { code: "permission-denied" }
+    );
+
+    // Reset and seed exact UID + exact authorized email
+    await clearEmulators();
+    await seedUser(AUTHORIZED_ADMIN_UID, AUTHORIZED_ADMIN_EMAIL);
+
     const res = await bootstrapInitialAdminHandler({
-      auth: { uid: INITIAL_ADMIN_UID, token: { email: "owner@youthverse.app" } },
+      auth: { uid: AUTHORIZED_ADMIN_UID, token: { email: AUTHORIZED_ADMIN_EMAIL } },
       adminAuth,
       adminDb,
     });
     assert.equal(res.bootstrapped, true);
     assert.equal(res.admin, true);
     assert.equal(res.role, "admin");
+    assert.equal(res.username, AUTHORIZED_ADMIN_USERNAME);
 
-    const updatedAuthUser = await adminAuth.getUser(INITIAL_ADMIN_UID);
+    const updatedAuthUser = await adminAuth.getUser(AUTHORIZED_ADMIN_UID);
     assert.deepEqual(updatedAuthUser.customClaims, { admin: true, role: "admin" });
+    const usernameSnap = await adminDb.collection("usernames").doc(AUTHORIZED_ADMIN_USERNAME_LOWER).get();
+    assert.equal(usernameSnap.data().uid, AUTHORIZED_ADMIN_UID);
 
     // 4. Second bootstrap attempt is blocked once /system/adminBootstrap is locked
     await assert.rejects(
       bootstrapInitialAdminHandler({
-        auth: { uid: INITIAL_ADMIN_UID, token: { admin: true, role: "admin" } },
+        auth: {
+          uid: AUTHORIZED_ADMIN_UID,
+          token: { email: AUTHORIZED_ADMIN_EMAIL, admin: true, role: "admin" },
+        },
         adminAuth,
         adminDb,
       }),
@@ -144,77 +210,34 @@ test(
 );
 
 test(
-  "Admin role grant, verification, revocation, refresh token invalidation, and self-protection",
+  "Single authorized admin enforcement rejects spoofed UID, mismatched email, missing username, and multi-admin promotion",
   { skip: !EMULATOR_REQUIRED },
   async () => {
-    await seedUser(INITIAL_ADMIN_UID, "owner@youthverse.app", { admin: true, role: "admin" });
-    await seedUser("mod_user", "mod@youthverse.app");
-    await seedUser("plain_user", "plain@youthverse.app");
+    await seedAuthorizedAdmin({ admin: true, role: "admin" });
+    await seedUser("other_user", "other@youthverse.app", { admin: true, role: "admin" }, "OtherUser");
+    await seedUser("plain_user", "plain@youthverse.app", null, "PlainUser");
 
-    // Plain user cannot verify admin access or promote self
-    await assert.rejects(
-      verifyAdminAccessHandler({
-        auth: { uid: "plain_user", token: { admin: false, role: "user" } },
-        adminAuth,
-        adminDb,
-      }),
-      { code: "permission-denied" }
-    );
-    await assert.rejects(
-      updateAdminRoleHandler({
-        auth: { uid: "plain_user", token: {} },
-        data: { targetUid: "plain_user", admin: true },
-        adminAuth,
-        adminDb,
-      }),
-      { code: "permission-denied" }
-    );
+    const validAdminAuth = {
+      uid: AUTHORIZED_ADMIN_UID,
+      token: { email: AUTHORIZED_ADMIN_EMAIL, admin: true, role: "admin" },
+    };
 
-    // Admin cannot revoke or modify self
-    await assert.rejects(
-      revokeAdminRoleHandler({
-        auth: { uid: INITIAL_ADMIN_UID, token: { admin: true, role: "admin" } },
-        data: { targetUid: INITIAL_ADMIN_UID },
-        adminAuth,
-        adminDb,
-      }),
-      { code: "failed-precondition" }
-    );
-
-    // Promote mod_user to admin
-    const grantRes = await updateAdminRoleHandler({
-      auth: { uid: INITIAL_ADMIN_UID, token: { admin: true, role: "admin" } },
-      data: { targetUid: "mod_user", admin: true },
+    // Valid authorized admin passes verification
+    const adminVerify = await verifyAdminAccessHandler({
+      auth: validAdminAuth,
       adminAuth,
       adminDb,
     });
-    assert.equal(grantRes.admin, true);
+    assert.equal(adminVerify.authorized, true);
+    assert.equal(adminVerify.isInitialAdmin, true);
+    assert.equal(adminVerify.username, AUTHORIZED_ADMIN_USERNAME);
 
-    const modVerify = await verifyAdminAccessHandler({
-      auth: { uid: "mod_user", token: { admin: true, role: "admin" } },
-      adminAuth,
-      adminDb,
-    });
-    assert.equal(modVerify.authorized, true);
-    assert.equal(modVerify.isInitialAdmin, false);
-
-    // Revoke mod_user and check live check + stale token denial
-    const beforeRevokeAuthTime = Math.floor(Date.now() / 1000) - 60;
-    const revokeRes = await revokeAdminRoleHandler({
-      auth: { uid: INITIAL_ADMIN_UID, token: { admin: true, role: "admin" } },
-      data: { targetUid: "mod_user" },
-      adminAuth,
-      adminDb,
-    });
-    assert.equal(revokeRes.revoked, true);
-    assert.equal(revokeRes.admin, false);
-
-    // Stale token claiming admin=true must be rejected by live server check!
+    // Wrong UID even WITH admin=true custom claims must fail
     await assert.rejects(
       verifyAdminAccessHandler({
         auth: {
-          uid: "mod_user",
-          token: { admin: true, role: "admin", auth_time: beforeRevokeAuthTime },
+          uid: "other_user",
+          token: { email: AUTHORIZED_ADMIN_EMAIL, admin: true, role: "admin" },
         },
         adminAuth,
         adminDb,
@@ -222,26 +245,89 @@ test(
       { code: "permission-denied" }
     );
 
-    // Initial admin cannot be revoked by another admin
-    await updateAdminRoleHandler({
-      auth: { uid: INITIAL_ADMIN_UID, token: { admin: true, role: "admin" } },
-      data: { targetUid: "mod_user", admin: true },
+    // Right UID but mismatched email in token must fail
+    await assert.rejects(
+      verifyAdminAccessHandler({
+        auth: {
+          uid: AUTHORIZED_ADMIN_UID,
+          token: { email: "spoof@youthverse.app", admin: true, role: "admin" },
+        },
+        adminAuth,
+        adminDb,
+      }),
+      { code: "permission-denied" }
+    );
+
+    // Single-admin policy blocks promoting any second user to admin
+    await assert.rejects(
+      updateAdminRoleHandler({
+        auth: validAdminAuth,
+        data: { targetUid: "plain_user", admin: true },
+        adminAuth,
+        adminDb,
+      }),
+      { code: "permission-denied" }
+    );
+
+    // Revoking an unauthorized legacy admin claim works, while revoking initial admin is denied
+    const revokeOther = await revokeAdminRoleHandler({
+      auth: validAdminAuth,
+      data: { targetUid: "other_user" },
       adminAuth,
       adminDb,
     });
+    assert.equal(revokeOther.revoked, true);
+
     await assert.rejects(
       revokeAdminRoleHandler({
-        auth: { uid: "mod_user", token: { admin: true, role: "admin" } },
-        data: { targetUid: INITIAL_ADMIN_UID },
+        auth: validAdminAuth,
+        data: { targetUid: AUTHORIZED_ADMIN_UID },
         adminAuth,
         adminDb,
       }),
       { code: "failed-precondition" }
     );
 
+    // Stale token predating revokeRefreshTokens is rejected
+    const beforeTime = Math.floor(Date.now() / 1000) - 120;
+    await adminAuth.revokeRefreshTokens(AUTHORIZED_ADMIN_UID);
+    await assert.rejects(
+      verifyAdminAccessHandler({
+        auth: {
+          uid: AUTHORIZED_ADMIN_UID,
+          token: {
+            email: AUTHORIZED_ADMIN_EMAIL,
+            admin: true,
+            role: "admin",
+            auth_time: beforeTime,
+          },
+        },
+        adminAuth,
+        adminDb,
+      }),
+      { code: "unauthenticated" }
+    );
+
+    // Missing /usernames/aizel ownership denies admin verification
+    await adminDb.collection("usernames").doc(AUTHORIZED_ADMIN_USERNAME_LOWER).delete();
+    await assert.rejects(
+      verifyAdminAccessHandler({
+        auth: validAdminAuth,
+        adminAuth,
+        adminDb,
+      }),
+      { code: "permission-denied" }
+    );
+
     // Restrict plain user updates auth.disabled & accountStatus
+    await adminDb.collection("usernames").doc(AUTHORIZED_ADMIN_USERNAME_LOWER).set({
+      username: AUTHORIZED_ADMIN_USERNAME,
+      usernameLower: AUTHORIZED_ADMIN_USERNAME_LOWER,
+      uid: AUTHORIZED_ADMIN_UID,
+      createdAt: new Date(),
+    });
     await updateUserAccountStatusHandler({
-      auth: { uid: INITIAL_ADMIN_UID, token: { admin: true, role: "admin" } },
+      auth: validAdminAuth,
       data: { targetUid: "plain_user", status: "RESTRICTED" },
       adminAuth,
       adminDb,
@@ -255,8 +341,8 @@ test(
   "Payment order approval/rejection, duplicate protection, coin updates, and premium chapter unlock",
   { skip: !EMULATOR_REQUIRED },
   async () => {
-    await seedUser(INITIAL_ADMIN_UID, "owner@youthverse.app", { admin: true, role: "admin" });
-    await seedUser("reader_1", "reader1@youthverse.app");
+    await seedAuthorizedAdmin({ admin: true, role: "admin" });
+    await seedUser("reader_1", "reader1@youthverse.app", null, "ReaderOne");
 
     // Seed pending KBZPay order
     const orderRef = adminDb.collection("orders").doc("order_kbz_1");
@@ -273,7 +359,10 @@ test(
       createdAt: new Date(),
     });
 
-    const adminCtx = { uid: INITIAL_ADMIN_UID, token: { admin: true, role: "admin" } };
+    const adminCtx = {
+      uid: AUTHORIZED_ADMIN_UID,
+      token: { email: AUTHORIZED_ADMIN_EMAIL, admin: true, role: "admin" },
+    };
 
     // Approve order atomically credits coins + logs transaction
     const approveRes = await approvePaymentOrderHandler({

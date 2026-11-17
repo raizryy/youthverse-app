@@ -11,6 +11,7 @@ import {
   PAYMENT_RECEIPT_FOLDER,
 } from "./cloudinary-signature.mjs";
 import {
+  requireVerifiedAdmin,
   bootstrapInitialAdminHandler,
   verifyAdminAccessHandler,
   updateAdminRoleHandler,
@@ -30,6 +31,12 @@ import {
   upsertCoinPackageHandler,
   deleteCoinPackageHandler,
 } from "./admin-service.mjs";
+import {
+  registerWithUsernameHandler,
+  signInWithUsernameHandler,
+  claimUsernameHandler,
+  requestPasswordResetByUsernameHandler,
+} from "./auth-service.mjs";
 
 initializeApp();
 const adminAuth = getAuth();
@@ -37,6 +44,7 @@ const adminDb = getFirestore();
 
 const cloudinaryApiKey = defineSecret("CLOUDINARY_API_KEY");
 const cloudinaryApiSecret = defineSecret("CLOUDINARY_API_SECRET");
+const firebaseWebApiKey = defineSecret("FIREBASE_WEB_API_KEY");
 const CLOUDINARY_CLOUD_NAME = "do95w9n91";
 
 export const createCloudinaryUploadSignature = onCall({
@@ -47,6 +55,12 @@ export const createCloudinaryUploadSignature = onCall({
 }, async (request) => {
   if (!request.auth) throw new HttpsError("unauthenticated", "Sign in is required.");
   if (request.auth.token.admin !== true) throw new HttpsError("permission-denied", "Administrator permission is required.");
+  try {
+    await requireVerifiedAdmin({ auth: request.auth, adminAuth, adminDb });
+  } catch (err) {
+    if (err instanceof HttpsError) throw err;
+    throw new HttpsError(err?.code || "permission-denied", err?.message || "Administrator permission is required.");
+  }
   const folder = request.data?.folder;
   if (typeof folder !== "string" || !ALLOWED_FOLDERS.has(folder)) {
     throw new HttpsError("invalid-argument", "Unsupported upload folder.");
@@ -105,6 +119,12 @@ export const deleteContentCascade = onCall({
   if (!request.auth) throw new HttpsError("unauthenticated", "Sign in is required.");
   if (request.auth.token.admin !== true) {
     throw new HttpsError("permission-denied", "Administrator permission is required.");
+  }
+  try {
+    await requireVerifiedAdmin({ auth: request.auth, adminAuth, adminDb });
+  } catch (err) {
+    if (err instanceof HttpsError) throw err;
+    throw new HttpsError(err?.code || "permission-denied", err?.message || "Administrator permission is required.");
   }
 
   const contentId = request.data?.contentId;
@@ -250,4 +270,44 @@ export const upsertCoinPackage = onCall(
 export const deleteCoinPackage = onCall(
   CALLABLE_OPTS,
   wrapServiceCall((request) => deleteCoinPackageHandler({ auth: request.auth, data: request.data, adminAuth, adminDb }))
+);
+
+export const registerWithUsername = onCall(
+  CALLABLE_OPTS,
+  wrapServiceCall((request) => registerWithUsernameHandler({ data: request.data, adminAuth, adminDb }))
+);
+
+export const signInWithUsername = onCall(
+  {
+    ...CALLABLE_OPTS,
+    secrets: [firebaseWebApiKey],
+  },
+  wrapServiceCall((request) =>
+    signInWithUsernameHandler({
+      data: request.data,
+      adminAuth,
+      adminDb,
+      webApiKey: process.env.FIREBASE_WEB_API_KEY || firebaseWebApiKey.value(),
+    })
+  )
+);
+
+export const claimUsername = onCall(
+  CALLABLE_OPTS,
+  wrapServiceCall((request) => claimUsernameHandler({ auth: request.auth, data: request.data, adminAuth, adminDb }))
+);
+
+export const requestPasswordResetByUsername = onCall(
+  {
+    ...CALLABLE_OPTS,
+    secrets: [firebaseWebApiKey],
+  },
+  wrapServiceCall((request) =>
+    requestPasswordResetByUsernameHandler({
+      data: request.data,
+      adminAuth,
+      adminDb,
+      webApiKey: process.env.FIREBASE_WEB_API_KEY || firebaseWebApiKey.value(),
+    })
+  )
 );

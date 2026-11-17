@@ -6,10 +6,13 @@
       "type": "object",
       "properties": {
         "uid": { "type": "string" },
+        "username": { "type": "string" },
+        "usernameLower": { "type": "string" },
         "displayName": { "type": "string" },
         "email": { "type": "string", "format": "email" },
+        "emailVerified": { "type": "boolean" },
         "photoUrl": { "type": "string" },
-        "provider": { "type": "string", "enum": ["google", "password"] },
+        "provider": { "type": "string", "enum": ["password"] },
         "role": { "type": "string", "enum": ["USER", "ADMIN"] },
         "preferredLanguage": { "type": "string", "enum": ["my", "en"] },
         "coinBalance": { "type": "number" },
@@ -245,11 +248,24 @@
       },
       "required": ["contentId", "userId", "userName", "rating", "createdAt"]
     },
+    "UsernameRecord": {
+      "title": "UsernameRecord",
+      "description": "Private server-managed unique username lookup mapping",
+      "type": "object",
+      "properties": {
+        "username": { "type": "string" },
+        "usernameLower": { "type": "string" },
+        "uid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["username", "usernameLower", "uid", "createdAt"]
+    },
     "Admin": {
       "title": "Admin",
       "description": "Administrator registration document",
       "type": "object",
       "properties": {
+        "username": { "type": "string" },
         "email": { "type": "string" },
         "addedAt": { "type": "string", "format": "date-time" }
       },
@@ -257,6 +273,10 @@
     }
   },
   "firestore": {
+    "/usernames/{usernameLower}": {
+      "schema": "UsernameRecord",
+      "description": "Private unique username index managed by Cloud Functions"
+    },
     "/users/{userId}": {
       "schema": "UserProfile",
       "description": "User profiles"

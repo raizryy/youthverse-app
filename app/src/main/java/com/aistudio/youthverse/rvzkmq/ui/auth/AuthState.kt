@@ -18,7 +18,10 @@ sealed class AuthState {
 sealed class PasswordResetState {
     data object Idle : PasswordResetState()
     data object Sending : PasswordResetState()
-    data class Sent(val email: String) : PasswordResetState()
+    data class Sent(
+        val targetLabel: String,
+        val isUsernameLookup: Boolean = false
+    ) : PasswordResetState()
     data class Error(val message: String) : PasswordResetState()
 }
 

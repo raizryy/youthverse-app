@@ -7,7 +7,8 @@
 
     <string name="sign_in_title">Welcome to YouthVerse</string>
     <string name="sign_in_subtitle">Explore thousands of novels, manga, manhwa, and manhua in Myanmar and English.</string>
-    <string name="sign_in_google">Sign in with Google</string>
+    <string name="auth_sign_in_cta">Sign In</string>
+    <string name="auth_create_account_cta">Create Account</string>
 
     <string name="empty_home_title">The Verse is Awaiting Stories</string>
     <string name="empty_home_subtitle">No published stories yet. Authorized administrators can publish new novels and comics.</string>

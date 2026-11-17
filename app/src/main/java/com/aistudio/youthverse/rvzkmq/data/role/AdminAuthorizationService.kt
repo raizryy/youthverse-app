@@ -57,10 +57,31 @@ class AdminAuthorizationService {
     fun hasAdminClaim(claims: Map<String, Any>): Boolean {
         val isAdminFlag = claims["admin"] == true
         val roleClaim = claims["role"] as? String
-        return isAdminFlag && (roleClaim == null || roleClaim == "admin")
+        return isAdminFlag && roleClaim == "admin"
     }
 
-    fun resolveRoleFromClaims(claims: Map<String, Any>): UserRole {
-        return if (hasAdminClaim(claims)) UserRole.ADMIN else UserRole.USER
+    fun matchesAuthorizedAdminIdentity(
+        uid: String,
+        email: String,
+        usernameLower: String? = null
+    ): Boolean {
+        val uidMatches = uid == AdminConstants.AUTHORIZED_ADMIN_UID
+        val emailMatches = email.trim().lowercase() == AdminConstants.AUTHORIZED_ADMIN_EMAIL
+        val usernameMatches = usernameLower == null ||
+            usernameLower.trim().lowercase() == AdminConstants.AUTHORIZED_ADMIN_USERNAME_LOWER
+        return uidMatches && emailMatches && usernameMatches
+    }
+
+    fun resolveRoleFromClaims(
+        uid: String,
+        email: String,
+        claims: Map<String, Any>,
+        usernameLower: String? = null
+    ): UserRole {
+        return if (hasAdminClaim(claims) && matchesAuthorizedAdminIdentity(uid, email, usernameLower)) {
+            UserRole.ADMIN
+        } else {
+            UserRole.USER
+        }
     }
 }

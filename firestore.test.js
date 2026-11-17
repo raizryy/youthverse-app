@@ -10,7 +10,20 @@ let testEnv;
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
 const ALICE_UID = "alice_123";
 const BOB_UID = "bob_456";
-const ADMIN_UID = "admin_789";
+const ADMIN_UID = "R5idvX3ZhUUieWCi0mYFCESwPSA3";
+const ADMIN_EMAIL = "lwin09528@gmail.com";
+const ADMIN_CLAIMS = { email: ADMIN_EMAIL, admin: true, role: "admin" };
+
+async function seedAdminUsernameDoc() {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("usernames").doc("aizel").set({
+      username: "Aizel",
+      usernameLower: "aizel",
+      uid: ADMIN_UID,
+      createdAt: new Date(),
+    });
+  });
+}
 
 const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
 const emulatorPort = parseInt(emulatorPortStr, 10);
@@ -85,8 +98,9 @@ test("Ordinary user: cannot create content (admin only)", async () => {
   );
 });
 
-test("Admin with server-issued custom claim can create content", async () => {
-  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { admin: true }).firestore();
+test("Authorized admin with matching UID, email, custom claims, and /usernames/aizel can create content", async () => {
+  await seedAdminUsernameDoc();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, ADMIN_CLAIMS).firestore();
 
   await assertSucceeds(
     adminDb.collection("content").doc("novel1").set({
@@ -146,14 +160,15 @@ test("Email alone does not grant administrator privileges", async () => {
   }));
 });
 
-test("Admin custom claim can read unpublished content", async () => {
+test("Authorized admin can read unpublished content", async () => {
+  await seedAdminUsernameDoc();
   await testEnv.withSecurityRulesDisabled(async (context) => {
     await context.firestore().collection("content").doc("draft").set({
       title: "Draft", author: "Author", contentType: "NOVEL",
       published: false, visibility: true, createdAt: new Date(),
     });
   });
-  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { admin: true }).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, ADMIN_CLAIMS).firestore();
   await assertSucceeds(adminDb.collection("content").doc("draft").get());
 });
 
@@ -210,13 +225,14 @@ test("Ordinary user can comment on published and visible content", async () => {
 
 
 test("Even an admin client cannot directly delete content documents", async () => {
+  await seedAdminUsernameDoc();
   await testEnv.withSecurityRulesDisabled(async (context) => {
     await context.firestore().collection("content").doc("cascade_target").set({
       title: "Cascade target", author: "Author", contentType: "NOVEL",
       published: false, visibility: false, createdAt: new Date(),
     });
   });
-  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { admin: true }).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, ADMIN_CLAIMS).firestore();
   await assertFails(adminDb.collection("content").doc("cascade_target").delete());
 });
 
@@ -488,9 +504,10 @@ test("Premium chapterBodies cannot be read unless user unlocked the chapter or i
       });
   });
 
+  await seedAdminUsernameDoc();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { admin: true, role: "admin" }).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, ADMIN_CLAIMS).firestore();
 
   // Alice has NOT unlocked ch1 -> blocked from chapterBodies
   await assertFails(
@@ -513,15 +530,98 @@ test("Premium chapterBodies cannot be read unless user unlocked the chapter or i
   );
 });
 
-test("Revoked admin claim { admin: false, role: 'user' } cannot access admin resources", async () => {
-  const revokedDb = testEnv.authenticatedContext("revoked_uid", { admin: false, role: "user" }).firestore();
-  const mismatchedDb = testEnv.authenticatedContext("mismatch_uid", { admin: true, role: "user" }).firestore();
+test("Single administrator enforcement blocks spoofed UID, wrong email, or missing /usernames/aizel", async () => {
+  await seedAdminUsernameDoc();
 
+  // 1. Different UID even with email + admin + role claims -> DENIED
+  const wrongUidDb = testEnv.authenticatedContext("attacker_uid", ADMIN_CLAIMS).firestore();
+  await assertFails(wrongUidDb.collection("appSettings").doc("config").set({ defaultChapterCoinCost: 50 }));
+
+  // 2. Authorized UID but wrong email -> DENIED
+  const wrongEmailDb = testEnv.authenticatedContext(ADMIN_UID, {
+    email: "spoof@example.com",
+    admin: true,
+    role: "admin",
+  }).firestore();
+  await assertFails(wrongEmailDb.collection("appSettings").doc("config").set({ defaultChapterCoinCost: 50 }));
+
+  // 3. Revoked or mismatched claims -> DENIED
+  const mismatchedDb = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    admin: true,
+    role: "user",
+  }).firestore();
+  await assertFails(mismatchedDb.collection("coinPackages").doc("pkg1").set({ name: "Free", coins: 100, priceMmk: 1, active: true }));
+
+  // 4. Without /usernames/aizel pointing to ADMIN_UID -> DENIED
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("usernames").doc("aizel").delete();
+  });
+  const missingUsernameAdminDb = testEnv.authenticatedContext(ADMIN_UID, ADMIN_CLAIMS).firestore();
+  await assertFails(missingUsernameAdminDb.collection("appSettings").doc("config").set({ defaultChapterCoinCost: 50 }));
+});
+
+test("Username directory is server-managed, non-enumerable, and profile username fields are immutable from client", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.collection("usernames").doc("alice_reader").set({
+      username: "Alice_Reader",
+      usernameLower: "alice_reader",
+      uid: ALICE_UID,
+      createdAt: new Date(),
+    });
+    await db.collection("usernames").doc("bob_reader").set({
+      username: "Bob_Reader",
+      usernameLower: "bob_reader",
+      uid: BOB_UID,
+      createdAt: new Date(),
+    });
+    await db.collection("users").doc(ALICE_UID).set({
+      uid: ALICE_UID,
+      username: "Alice_Reader",
+      usernameLower: "alice_reader",
+      email: "alice@example.com",
+      provider: "password",
+      role: "USER",
+      preferredLanguage: "en",
+      coinBalance: 0,
+      accountStatus: "ACTIVE",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com" }).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  // Unauthenticated cannot read or list /usernames
+  await assertFails(unauthDb.collection("usernames").doc("alice_reader").get());
+  await assertFails(unauthDb.collection("usernames").get());
+
+  // Alice can read her own /usernames entry, cannot read Bob's, cannot list /usernames, cannot write /usernames
+  await assertSucceeds(aliceDb.collection("usernames").doc("alice_reader").get());
+  await assertFails(aliceDb.collection("usernames").doc("bob_reader").get());
+  await assertFails(aliceDb.collection("usernames").get());
   await assertFails(
-    revokedDb.collection("appSettings").doc("config").set({ defaultChapterCoinCost: 50 })
+    aliceDb.collection("usernames").doc("new_handle").set({
+      username: "new_handle",
+      usernameLower: "new_handle",
+      uid: ALICE_UID,
+    })
+  );
+
+  // Alice cannot mutate her username or usernameLower directly on /users/{uid}
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      username: "Hacked_Handle",
+      updatedAt: new Date(),
+    })
   );
   await assertFails(
-    mismatchedDb.collection("coinPackages").doc("pkg1").set({ name: "Free", coins: 100, priceMmk: 1, active: true })
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      usernameLower: "hacked_handle",
+      updatedAt: new Date(),
+    })
   );
 });
 

@@ -10,10 +10,13 @@ import com.google.firebase.firestore.ServerTimestamp
 data class UserProfile(
     @DocumentId val id: String = "",
     val uid: String = "",
+    val username: String = "",
+    val usernameLower: String = "",
     val displayName: String = "",
     val email: String = "",
+    val emailVerified: Boolean = false,
     val photoUrl: String = "",
-    val provider: String = "", // "google" or "password"
+    val provider: String = "password",
     val role: String = "USER", // "USER" or "ADMIN"
     val preferredLanguage: String = "my", // "my" or "en"
     val coinBalance: Long = 0L,

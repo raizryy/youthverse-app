@@ -87,7 +87,7 @@ class YouthVerseRepositoryRuleTest : FirestoreEmulatorTestBase() {
   }
 
   private companion object {
-    const val ADMIN_EMAIL = "admin@test.com"
+    const val ADMIN_EMAIL = "lwin09528@gmail.com"
     const val ALICE_EMAIL = "alice@test.com"
     const val BOB_EMAIL = "bob@test.com"
     const val DEFAULT_TIMEOUT_MS = 6000L

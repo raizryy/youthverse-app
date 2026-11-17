@@ -17,20 +17,27 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AlternateEmail
+import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,6 +54,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
@@ -71,20 +79,20 @@ import com.aistudio.youthverse.rvzkmq.ui.theme.TextSecondaryDark
 import com.aistudio.youthverse.rvzkmq.ui.theme.VioletPrimary
 
 @Composable
-fun EmailSignInScreen(
+fun LoginScreen(
     authState: AuthState,
     language: AuthLanguage,
-    onBackClick: () -> Unit,
+    onLanguageChange: (AuthLanguage) -> Unit,
     onForgotPasswordClick: () -> Unit,
     onCreateAccountClick: () -> Unit,
     onClearError: () -> Unit,
-    onSubmitSignIn: (email: String, password: String) -> Unit
+    onSubmitSignIn: (identifier: String, password: String) -> Unit
 ) {
     val focusManager = LocalFocusManager.current
-    var email by rememberSaveable { mutableStateOf("") }
+    var identifier by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
     var passwordVisible by rememberSaveable { mutableStateOf(false) }
-    var emailError by rememberSaveable { mutableStateOf<String?>(null) }
+    var identifierError by rememberSaveable { mutableStateOf<String?>(null) }
     var passwordError by rememberSaveable { mutableStateOf<String?>(null) }
 
     val isSubmitting = authState is AuthState.SigningIn || authState is AuthState.SigningUp
@@ -93,23 +101,27 @@ fun EmailSignInScreen(
 
     fun submit() {
         if (isSubmitting) return
-        val validation = AuthValidator.validateSignInInput(email, password)
-        emailError = validation.emailError
+        val validation = AuthValidator.validateSignInInput(identifier, password)
+        identifierError = validation.identifierError
         passwordError = validation.passwordError
         if (validation.isValid) {
             focusManager.clearFocus()
-            onSubmitSignIn(email.trim(), password)
+            onSubmitSignIn(identifier.trim(), password)
         }
     }
 
     AuthScaffoldContainer(
-        title = if (isMyanmar) "အီးမေးလ်ဖြင့် ဝင်မည်" else "Sign in with Email",
+        language = language,
+        onLanguageChange = onLanguageChange,
+        showBackButton = false,
+        onBackClick = {},
+        title = if (isMyanmar) "YouthVerse သို့ ဝင်ရောက်မည်" else "Welcome back to YouthVerse",
         subtitle = if (isMyanmar) {
-            "သင်၏ YouthVerse အကောင့်သို့ ပြန်လည်ဝင်ရောက်ပါ"
+            "အသုံးပြုသူအမည် သို့မဟုတ် အီးမေးလ်ဖြင့် ဝင်ရောက်ပါ"
         } else {
-            "Welcome back to your YouthVerse reading universe"
+            "Sign in with your Username or Email address"
         },
-        onBackClick = onBackClick
+        showBrandEmblem = true
     ) {
         if (authErrorMessage != null) {
             AuthErrorBanner(message = authErrorMessage)
@@ -117,16 +129,17 @@ fun EmailSignInScreen(
         }
 
         OutlinedTextField(
-            value = email,
+            value = identifier,
             onValueChange = {
-                email = it
-                emailError = null
+                identifier = it
+                identifierError = null
                 onClearError()
             },
-            label = { Text(if (isMyanmar) "အီးမေးလ် လိပ်စာ" else "Email Address") },
-            leadingIcon = { Icon(Icons.Default.Email, contentDescription = null, tint = CyanAccent) },
-            isError = emailError != null,
-            supportingText = emailError?.let { err -> { Text(err) } },
+            label = { Text(if (isMyanmar) "အသုံးပြုသူအမည် သို့မဟုတ် အီးမေးလ်" else "Username or Email") },
+            placeholder = { Text("username_or@email.com", color = TextMutedDark) },
+            leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, tint = CyanAccent) },
+            isError = identifierError != null,
+            supportingText = identifierError?.let { err -> { Text(err) } },
             singleLine = true,
             enabled = !isSubmitting,
             keyboardOptions = KeyboardOptions(
@@ -137,7 +150,7 @@ fun EmailSignInScreen(
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("email_sign_in_email_input")
+                .testTag("login_identifier_input")
         )
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -154,7 +167,7 @@ fun EmailSignInScreen(
             trailingIcon = {
                 IconButton(
                     onClick = { passwordVisible = !passwordVisible },
-                    modifier = Modifier.testTag("email_sign_in_password_toggle")
+                    modifier = Modifier.testTag("login_password_toggle")
                 ) {
                     Icon(
                         imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
@@ -177,7 +190,7 @@ fun EmailSignInScreen(
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("email_sign_in_password_input")
+                .testTag("login_password_input")
         )
 
         Box(
@@ -213,7 +226,7 @@ fun EmailSignInScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(52.dp)
-                .testTag("email_sign_in_submit_button")
+                .testTag("login_submit_button")
         ) {
             if (isSubmitting) {
                 CircularProgressIndicator(
@@ -223,19 +236,51 @@ fun EmailSignInScreen(
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(
-                    text = if (isMyanmar) "ဝင်ရောက်နေသည်…" else "Signing in…",
+                    text = if (isMyanmar) "ဝင်ရောက်နေသည်…" else "Logging in…",
                     fontWeight = FontWeight.Bold
                 )
             } else {
                 Text(
-                    text = if (isMyanmar) "ဝင်ရောက်မည်" else "Sign In",
+                    text = if (isMyanmar) "ဝင်ရောက်မည်" else "Login",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(18.dp))
+
+        // Account Migration Guidance Banner (non-Google users / existing Gmail-linked accounts)
+        Surface(
+            color = ElevatedSurfaceDark.copy(alpha = 0.7f),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, BorderDark),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(12.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Info,
+                    contentDescription = null,
+                    tint = CyanAccent,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = if (isMyanmar) {
+                        "ယခင်က Google ဖြင့် ဝင်ရောက်ခဲ့ဖူးပါက သင်၏ Gmail ကို ထည့်ပြီး 'စကားဝှက် မေ့နေပါသလား?' မှတစ်ဆင့် စကားဝှက်သတ်မှတ်ပါ။ သင်၏ စာအုပ်စင်နှင့် ဒင်္ဂါးများ မပျောက်ဆုံးပါ။"
+                    } else {
+                        "Migrating from an earlier Google Sign-In? Enter your Gmail address and tap Forgot Password? to set a password — your library, history, and coins remain intact."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondaryDark
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(18.dp))
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -243,7 +288,7 @@ fun EmailSignInScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Text(
-                text = if (isMyanmar) "အကောင့်မရှိသေးပါသလား?" else "New to YouthVerse?",
+                text = if (isMyanmar) "အကောင့်မရှိသေးပါသလား?" else "Don't have an account?",
                 style = MaterialTheme.typography.bodyMedium,
                 color = TextSecondaryDark
             )
@@ -256,7 +301,7 @@ fun EmailSignInScreen(
                 modifier = Modifier.testTag("go_to_sign_up_button")
             ) {
                 Text(
-                    text = if (isMyanmar) "အကောင့်အသစ်ဖွင့်မည်" else "Create an Account",
+                    text = if (isMyanmar) "အကောင့်အသစ်ဖွင့်မည်" else "Sign Up",
                     color = CyanAccent,
                     fontWeight = FontWeight.Bold
                 )
@@ -266,20 +311,23 @@ fun EmailSignInScreen(
 }
 
 @Composable
-fun EmailSignUpScreen(
+fun SignUpScreen(
     authState: AuthState,
     language: AuthLanguage,
+    onLanguageChange: (AuthLanguage) -> Unit,
     onBackClick: () -> Unit,
     onSignInClick: () -> Unit,
     onClearError: () -> Unit,
-    onSubmitSignUp: (email: String, password: String, confirmPassword: String) -> Unit
+    onSubmitSignUp: (username: String, email: String, password: String, confirmPassword: String) -> Unit
 ) {
     val focusManager = LocalFocusManager.current
+    var username by rememberSaveable { mutableStateOf("") }
     var email by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
     var confirmPassword by rememberSaveable { mutableStateOf("") }
     var passwordVisible by rememberSaveable { mutableStateOf(false) }
     var confirmPasswordVisible by rememberSaveable { mutableStateOf(false) }
+    var usernameError by rememberSaveable { mutableStateOf<String?>(null) }
     var emailError by rememberSaveable { mutableStateOf<String?>(null) }
     var passwordError by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmError by rememberSaveable { mutableStateOf<String?>(null) }
@@ -290,29 +338,66 @@ fun EmailSignUpScreen(
 
     fun submit() {
         if (isSubmitting) return
-        val validation = AuthValidator.validateSignUpInput(email, password, confirmPassword)
+        val validation = AuthValidator.validateSignUpInput(username, email, password, confirmPassword)
+        usernameError = validation.usernameError
         emailError = validation.emailError
         passwordError = validation.passwordError
         confirmError = validation.confirmPasswordError
         if (validation.isValid) {
             focusManager.clearFocus()
-            onSubmitSignUp(email.trim(), password, confirmPassword)
+            onSubmitSignUp(username.trim(), email.trim(), password, confirmPassword)
         }
     }
 
     AuthScaffoldContainer(
-        title = if (isMyanmar) "အကောင့်အသစ် ဖွင့်မည်" else "Create an Account",
+        language = language,
+        onLanguageChange = onLanguageChange,
+        showBackButton = true,
+        onBackClick = onBackClick,
+        title = if (isMyanmar) "အကောင့်အသစ် ဖွင့်မည်" else "Create Account",
         subtitle = if (isMyanmar) {
-            "စာဖတ်မှတ်တမ်းနှင့် စာအုပ်စင်များကို သိမ်းဆည်းရန် မှတ်ပုံတင်ပါ"
+            "အသုံးပြုသူအမည်နှင့် အီးမေးလ်ဖြင့် မှတ်ပုံတင်ပါ"
         } else {
-            "Register with email to sync your library & reading progress"
-        },
-        onBackClick = onBackClick
+            "Create your YouthVerse account with a unique username and email"
+        }
     ) {
         if (authErrorMessage != null) {
             AuthErrorBanner(message = authErrorMessage)
             Spacer(modifier = Modifier.height(16.dp))
         }
+
+        OutlinedTextField(
+            value = username,
+            onValueChange = {
+                username = it
+                usernameError = null
+                onClearError()
+            },
+            label = { Text(if (isMyanmar) "အသုံးပြုသူအမည် (Username)" else "Username") },
+            leadingIcon = { Icon(Icons.Default.AlternateEmail, contentDescription = null, tint = CyanAccent) },
+            isError = usernameError != null,
+            supportingText = {
+                val hint = usernameError ?: if (isMyanmar) {
+                    "စာလုံး ၃-၂၀ လုံး (အင်္ဂလိပ်စာလုံး၊ ဂဏန်းနှင့် _ သာ)"
+                } else {
+                    "3-20 characters: letters, numbers, and underscores (_)"
+                }
+                Text(hint)
+            },
+            singleLine = true,
+            enabled = !isSubmitting,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Ascii,
+                imeAction = ImeAction.Next
+            ),
+            colors = authTextFieldColors(),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("sign_up_username_input")
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
 
         OutlinedTextField(
             value = email,
@@ -477,10 +562,10 @@ fun EmailSignUpScreen(
                     onSignInClick()
                 },
                 enabled = !isSubmitting,
-                modifier = Modifier.testTag("go_to_sign_in_button")
+                modifier = Modifier.testTag("go_to_login_button")
             ) {
                 Text(
-                    text = if (isMyanmar) "ဝင်ရောက်မည်" else "Sign In",
+                    text = if (isMyanmar) "ဝင်ရောက်မည်" else "Login",
                     color = CyanAccent,
                     fontWeight = FontWeight.Bold
                 )
@@ -493,35 +578,39 @@ fun EmailSignUpScreen(
 fun ForgotPasswordScreen(
     passwordResetState: PasswordResetState,
     language: AuthLanguage,
+    onLanguageChange: (AuthLanguage) -> Unit,
     onBackClick: () -> Unit,
     onClearResetState: () -> Unit,
-    onSubmitReset: (email: String) -> Unit
+    onSubmitReset: (identifier: String) -> Unit
 ) {
     val focusManager = LocalFocusManager.current
-    var email by rememberSaveable { mutableStateOf("") }
-    var emailError by rememberSaveable { mutableStateOf<String?>(null) }
+    var identifier by rememberSaveable { mutableStateOf("") }
+    var identifierError by rememberSaveable { mutableStateOf<String?>(null) }
 
     val isSending = passwordResetState is PasswordResetState.Sending
     val isMyanmar = language == AuthLanguage.MY
 
     fun submit() {
         if (isSending) return
-        val error = AuthValidator.validateEmail(email)
-        emailError = error
+        val error = AuthValidator.validateLoginIdentifier(identifier)
+        identifierError = error
         if (error == null) {
             focusManager.clearFocus()
-            onSubmitReset(email.trim())
+            onSubmitReset(identifier.trim())
         }
     }
 
     AuthScaffoldContainer(
+        language = language,
+        onLanguageChange = onLanguageChange,
+        showBackButton = true,
+        onBackClick = onBackClick,
         title = if (isMyanmar) "စကားဝှက် ပြန်လည်သတ်မှတ်မည်" else "Reset Password",
         subtitle = if (isMyanmar) {
-            "စကားဝှက် ပြန်လည်သတ်မှတ်ရန် လင့်ခ်ပေးပို့မည့် အီးမေးလ်ကို ထည့်သွင်းပါ"
+            "သင်၏ အသုံးပြုသူအမည် သို့မဟုတ် အီးမေးလ်ကို ထည့်သွင်းပါ"
         } else {
-            "Enter your registered email address and we will send you a password reset link."
-        },
-        onBackClick = onBackClick
+            "Enter your Username or registered Email address and we will send a reset link."
+        }
     ) {
         when (passwordResetState) {
             is PasswordResetState.Error -> {
@@ -548,12 +637,21 @@ fun ForgotPasswordScreen(
                             modifier = Modifier.size(22.dp)
                         )
                         Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            text = if (isMyanmar) {
-                                "${passwordResetState.email} သို့ စကားဝှက်ပြန်လည်သတ်မှတ်ရန် အီးမေးလ် ပေးပို့ပြီးပါပြီ။"
+                        val msg = if (passwordResetState.isUsernameLookup) {
+                            if (isMyanmar) {
+                                "@${passwordResetState.targetLabel} အတွက် မှတ်ပုံတင်ထားသော အီးမေးလ်သို့ စကားဝှက်ပြန်လည်သတ်မှတ်ရန် လင့်ခ် ပေးပို့ထားပါသည်။"
                             } else {
-                                "Password reset email sent to ${passwordResetState.email}. Check your inbox and spam folder."
-                            },
+                                "If an account exists for @${passwordResetState.targetLabel}, a password reset link has been sent to its registered email address."
+                            }
+                        } else {
+                            if (isMyanmar) {
+                                "${passwordResetState.targetLabel} သို့ စကားဝှက်ပြန်လည်သတ်မှတ်ရန် အီးမေးလ် ပေးပို့ပြီးပါပြီ။"
+                            } else {
+                                "Password reset email sent to ${passwordResetState.targetLabel}. Check your inbox and spam folder."
+                            }
+                        }
+                        Text(
+                            text = msg,
                             color = TextPrimaryDark,
                             style = MaterialTheme.typography.bodyMedium
                         )
@@ -564,16 +662,16 @@ fun ForgotPasswordScreen(
         }
 
         OutlinedTextField(
-            value = email,
+            value = identifier,
             onValueChange = {
-                email = it
-                emailError = null
+                identifier = it
+                identifierError = null
                 onClearResetState()
             },
-            label = { Text(if (isMyanmar) "မှတ်ပုံတင်ထားသော အီးမေးလ်" else "Registered Email Address") },
-            leadingIcon = { Icon(Icons.Default.Email, contentDescription = null, tint = CyanAccent) },
-            isError = emailError != null,
-            supportingText = emailError?.let { err -> { Text(err) } },
+            label = { Text(if (isMyanmar) "အသုံးပြုသူအမည် သို့မဟုတ် အီးမေးလ်" else "Username or Email Address") },
+            leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, tint = CyanAccent) },
+            isError = identifierError != null,
+            supportingText = identifierError?.let { err -> { Text(err) } },
             singleLine = true,
             enabled = !isSending,
             keyboardOptions = KeyboardOptions(
@@ -585,7 +683,7 @@ fun ForgotPasswordScreen(
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("forgot_password_email_input")
+                .testTag("forgot_password_identifier_input")
         )
 
         Spacer(modifier = Modifier.height(20.dp))
@@ -611,7 +709,7 @@ fun ForgotPasswordScreen(
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(
-                    text = if (isMyanmar) "ပေးပို့နေသည်…" else "Sending reset email…",
+                    text = if (isMyanmar) "ပေးပို့နေသည်…" else "Sending reset link…",
                     fontWeight = FontWeight.Bold
                 )
             } else {
@@ -636,7 +734,7 @@ fun ForgotPasswordScreen(
                 .testTag("forgot_password_back_button")
         ) {
             Text(
-                text = if (isMyanmar) "အကောင့်ဝင်ရန် စာမျက်နှာသို့ ပြန်သွားမည်" else "Back to Sign In",
+                text = if (isMyanmar) "အကောင့်ဝင်ရန် စာမျက်နှာသို့ ပြန်သွားမည်" else "Back to Login",
                 fontWeight = FontWeight.SemiBold
             )
         }
@@ -645,9 +743,13 @@ fun ForgotPasswordScreen(
 
 @Composable
 private fun AuthScaffoldContainer(
+    language: AuthLanguage,
+    onLanguageChange: (AuthLanguage) -> Unit,
+    showBackButton: Boolean,
+    onBackClick: () -> Unit,
     title: String,
     subtitle: String,
-    onBackClick: () -> Unit,
+    showBrandEmblem: Boolean = false,
     content: @Composable () -> Unit
 ) {
     Box(
@@ -679,30 +781,82 @@ private fun AuthScaffoldContainer(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    IconButton(
-                        onClick = onBackClick,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("auth_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = Color.White
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (showBackButton) {
+                            IconButton(
+                                onClick = onBackClick,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("auth_back_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = Color.White
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
+                        Text(
+                            text = "YouthVerse",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = CyanAccent
                         )
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "YouthVerse",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = CyanAccent
-                    )
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AuthLanguage.entries.forEach { lang ->
+                            FilterChip(
+                                selected = language == lang,
+                                onClick = { onLanguageChange(lang) },
+                                label = { Text(lang.label, fontWeight = FontWeight.SemiBold) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = VioletPrimary.copy(alpha = 0.25f),
+                                    selectedLabelColor = CyanAccent,
+                                    labelColor = TextSecondaryDark
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = language == lang,
+                                    borderColor = BorderDark,
+                                    selectedBorderColor = CyanAccent.copy(alpha = 0.6f)
+                                ),
+                                modifier = Modifier
+                                    .padding(start = 8.dp)
+                                    .testTag("auth_lang_${lang.code}")
+                            )
+                        }
+                    }
                 }
 
-                Spacer(modifier = Modifier.height(24.dp))
+                if (showBrandEmblem) {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.radialGradient(
+                                    colors = listOf(VioletPrimary, DeepSpaceBackground)
+                                )
+                            )
+                            .align(Alignment.CenterHorizontally),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AutoStories,
+                            contentDescription = "YouthVerse Logo",
+                            tint = CyanAccent,
+                            modifier = Modifier.size(36.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(20.dp))
 
                 Text(
                     text = title,
@@ -719,7 +873,7 @@ private fun AuthScaffoldContainer(
                     color = TextSecondaryDark
                 )
 
-                Spacer(modifier = Modifier.height(28.dp))
+                Spacer(modifier = Modifier.height(24.dp))
 
                 content()
             }

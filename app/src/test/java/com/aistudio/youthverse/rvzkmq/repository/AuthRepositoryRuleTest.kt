@@ -3,6 +3,9 @@ package com.aistudio.youthverse.rvzkmq.repository
 import com.aistudio.youthverse.rvzkmq.base.FirestoreEmulatorTestBase
 import com.aistudio.youthverse.rvzkmq.data.repository.AuthRepository
 import com.aistudio.youthverse.rvzkmq.data.repository.UserRepository
+import com.aistudio.youthverse.rvzkmq.data.repository.UsernameAuthGateway
+import com.aistudio.youthverse.rvzkmq.data.repository.UsernameLoginToken
+import com.aistudio.youthverse.rvzkmq.data.repository.UsernameRegistrationToken
 import com.aistudio.youthverse.rvzkmq.ui.auth.AuthState
 import com.aistudio.youthverse.rvzkmq.ui.auth.AuthViewModel
 import kotlinx.coroutines.Dispatchers
@@ -21,9 +24,39 @@ import java.util.UUID
 
 class AuthRepositoryRuleTest : FirestoreEmulatorTestBase() {
 
-    private fun newRepositories(): Pair<UserRepository, AuthRepository> {
+    private class FakeUsernameAuthGateway : UsernameAuthGateway {
+        var resetCalledWithUsername: String? = null
+        var claimResult: Result<String> = Result.success("claimed_user")
+
+        override suspend fun registerWithUsername(
+            username: String,
+            email: String,
+            password: String,
+            preferredLanguage: String
+        ): Result<UsernameRegistrationToken> {
+            return Result.failure(IllegalArgumentException("Use AuthEmulator directly when testing without Cloud Functions"))
+        }
+
+        override suspend fun signInWithUsername(
+            username: String,
+            password: String
+        ): Result<UsernameLoginToken> {
+            return Result.failure(IllegalArgumentException("Invalid username or password."))
+        }
+
+        override suspend fun claimUsername(username: String): Result<String> = claimResult
+
+        override suspend fun requestPasswordResetByUsername(username: String): Result<Unit> {
+            resetCalledWithUsername = username
+            return Result.success(Unit)
+        }
+    }
+
+    private fun newRepositories(
+        gateway: UsernameAuthGateway = FakeUsernameAuthGateway()
+    ): Pair<UserRepository, AuthRepository> {
         val userRepo = UserRepository(db = firestore, auth = auth)
-        val authRepo = AuthRepository(auth = auth, userRepository = userRepo)
+        val authRepo = AuthRepository(auth = auth, userRepository = userRepo, usernameAuthGateway = gateway)
         return userRepo to authRepo
     }
 
@@ -65,7 +98,7 @@ class AuthRepositoryRuleTest : FirestoreEmulatorTestBase() {
     }
 
     @Test
-    fun signInWithEmail_validCredentials_succeedsAndPreservesExistingProfile() = runBlocking {
+    fun signInWithUsernameOrEmail_routesEmailAndRejectsInvalidUsernameCleanly() = runBlocking {
         val (userRepo, authRepo) = newRepositories()
         val email = "login_${UUID.randomUUID()}@youthverse.test"
 
@@ -73,14 +106,14 @@ class AuthRepositoryRuleTest : FirestoreEmulatorTestBase() {
             withTimeout(TEST_TIMEOUT_MS) {
                 authRepo.signUpWithEmail(email, "Password123!", "Password123!", preferredLanguage = "my").getOrThrow()
                 userRepo.updateLanguage("en").getOrThrow()
-                authRepo.signOut(credentialManager = null)
+                authRepo.signOut()
             }
         }
         assertNull(auth.currentUser)
 
         val loginResult = withContext(Dispatchers.IO) {
             withTimeout(TEST_TIMEOUT_MS) {
-                authRepo.signInWithEmail(email, "Password123!", preferredLanguage = "my")
+                authRepo.signInWithUsernameOrEmail(email, "Password123!", preferredLanguage = "my")
             }
         }
 
@@ -90,6 +123,17 @@ class AuthRepositoryRuleTest : FirestoreEmulatorTestBase() {
         assertEquals("en", profile.preferredLanguage)
         assertEquals("USER", profile.role)
         assertEquals("password", profile.provider)
+
+        // Unknown username routes through UsernameAuthGateway and never touches FirebaseAuth email login
+        authRepo.signOut()
+        val failedUsernameLogin = withContext(Dispatchers.IO) {
+            withTimeout(TEST_TIMEOUT_MS) {
+                authRepo.signInWithUsernameOrEmail("Unknown_Reader", "Password123!")
+            }
+        }
+        assertTrue(failedUsernameLogin.isFailure)
+        assertEquals("Invalid username or password.", failedUsernameLogin.exceptionOrNull()?.message)
+        assertNull(auth.currentUser)
     }
 
     @Test
@@ -100,7 +144,7 @@ class AuthRepositoryRuleTest : FirestoreEmulatorTestBase() {
         withContext(Dispatchers.IO) {
             withTimeout(TEST_TIMEOUT_MS) {
                 authRepo.signUpWithEmail(email, "CorrectPass123!", "CorrectPass123!").getOrThrow()
-                authRepo.signOut(credentialManager = null)
+                authRepo.signOut()
             }
         }
 
@@ -112,18 +156,19 @@ class AuthRepositoryRuleTest : FirestoreEmulatorTestBase() {
 
         assertTrue(failedLogin.isFailure)
         val friendly = authRepo.mapAuthException(failedLogin.exceptionOrNull()!!)
-        assertTrue("Unexpected error message: $friendly", friendly.contains("Incorrect email or password") || friendly.contains("invalid", ignoreCase = true))
+        assertTrue("Unexpected error message: $friendly", friendly.contains("Incorrect username, email, or password") || friendly.contains("invalid", ignoreCase = true))
         assertNull(auth.currentUser)
     }
 
     @Test
-    fun sendPasswordResetEmail_handlesValidationAndEmulatorDispatch() = runBlocking {
-        val (_, authRepo) = newRepositories()
+    fun sendPasswordReset_routesBothEmailAndUsernameIdentifiers() = runBlocking {
+        val fakeGateway = FakeUsernameAuthGateway()
+        val (_, authRepo) = newRepositories(fakeGateway)
         val email = "reset_${UUID.randomUUID()}@youthverse.test"
 
         val invalidResult = withContext(Dispatchers.IO) {
             withTimeout(TEST_TIMEOUT_MS) {
-                authRepo.sendPasswordResetEmail("not-an-email")
+                authRepo.sendPasswordReset("bad@domain")
             }
         }
         assertTrue(invalidResult.isFailure)
@@ -131,24 +176,44 @@ class AuthRepositoryRuleTest : FirestoreEmulatorTestBase() {
         withContext(Dispatchers.IO) {
             withTimeout(TEST_TIMEOUT_MS) {
                 authRepo.signUpWithEmail(email, "ResetPass123!", "ResetPass123!").getOrThrow()
-                authRepo.signOut(credentialManager = null)
+                authRepo.signOut()
             }
         }
 
-        val resetResult = withContext(Dispatchers.IO) {
+        val emailResetResult = withContext(Dispatchers.IO) {
             withTimeout(TEST_TIMEOUT_MS) {
-                authRepo.sendPasswordResetEmail(email)
+                authRepo.sendPasswordReset(email)
             }
         }
-        assertTrue("Password reset should succeed: ${resetResult.exceptionOrNull()?.message}", resetResult.isSuccess)
+        assertTrue("Email reset should succeed: ${emailResetResult.exceptionOrNull()?.message}", emailResetResult.isSuccess)
+        assertFalse(emailResetResult.getOrThrow().isUsernameLookup)
+
+        val usernameResetResult = withContext(Dispatchers.IO) {
+            withTimeout(TEST_TIMEOUT_MS) {
+                authRepo.sendPasswordReset("Reader_Reset")
+            }
+        }
+        assertTrue(usernameResetResult.isSuccess)
+        assertTrue(usernameResetResult.getOrThrow().isUsernameLookup)
+        assertEquals("Reader_Reset", fakeGateway.resetCalledWithUsername)
     }
 
     @Test
-    fun signInWithGoogleIdToken_blankToken_failsSafely() = runBlocking {
+    fun changePassword_reauthenticatesAndUpdatesPasswordInFirebaseAuth() = runBlocking {
         val (_, authRepo) = newRepositories()
-        val result = authRepo.signInWithGoogleIdToken("")
-        assertTrue(result.isFailure)
-        assertNull(auth.currentUser)
+        val email = "changepass_${UUID.randomUUID()}@youthverse.test"
+
+        withContext(Dispatchers.IO) {
+            withTimeout(TEST_TIMEOUT_MS) {
+                authRepo.signUpWithEmail(email, "OldPass123!", "OldPass123!").getOrThrow()
+                val res = authRepo.changePassword("OldPass123!", "NewPass456!", "NewPass456!")
+                assertTrue("Password update failed: ${res.exceptionOrNull()?.message}", res.isSuccess)
+                authRepo.signOut()
+
+                val newLogin = authRepo.signInWithEmail(email, "NewPass456!")
+                assertTrue("Login with new password should succeed", newLogin.isSuccess)
+            }
+        }
     }
 
     @Test
@@ -162,7 +227,6 @@ class AuthRepositoryRuleTest : FirestoreEmulatorTestBase() {
             }
         }
 
-        // Simulate app restart by creating a new AuthViewModel while FirebaseAuth still holds currentUser
         val viewModelStore = androidx.lifecycle.ViewModelStore()
         try {
             val restartedViewModel = androidx.lifecycle.ViewModelProvider(
@@ -175,7 +239,7 @@ class AuthRepositoryRuleTest : FirestoreEmulatorTestBase() {
             assertEquals(createdUser.uid, restoredState.user.uid)
             assertNotNull(restoredState.profile)
 
-            restartedViewModel.signOut(credentialManager = null)
+            restartedViewModel.signOut()
             val signedOutState = withTimeout(TEST_TIMEOUT_MS) {
                 restartedViewModel.authState.first { it is AuthState.SignedOut }
             }
@@ -187,94 +251,31 @@ class AuthRepositoryRuleTest : FirestoreEmulatorTestBase() {
     }
 
     @Test
-    fun signInWithEmail_existingAdminProfileWithMissingProvider_succeedsAndPreservesAdminRole() = runBlocking {
+    fun signInWithEmail_authorizedAdminWithMissingProvider_succeedsAndPreservesAdminRole() = runBlocking {
         val (_, authRepo) = newRepositories()
-        val email = "admin_${UUID.randomUUID()}@youthverse.test"
-
-        val createdUser = withContext(Dispatchers.IO) {
-            withTimeout(TEST_TIMEOUT_MS) {
-                authRepo.signUpWithEmail(email, "AdminPass123!", "AdminPass123!").getOrThrow().user
-            }
-        }
-        // Promote the Firestore profile doc to ADMIN and clear provider using an admin-claimed token
-        // (simulating a pre-existing production admin user whose doc predates the 'provider' field).
-        val adminToken = withContext(Dispatchers.IO) {
-            withTimeout(TEST_TIMEOUT_MS) {
-                createdUser.getIdToken(false).await()
-                firestore.collection("users").document(createdUser.uid).get().await()
-            }
-        }
-        assertTrue(adminToken.exists())
 
         withContext(Dispatchers.IO) {
             withTimeout(TEST_TIMEOUT_MS) {
-                authRepo.signOut(credentialManager = null)
-                // Sign in as pre-seeded admin user from seed-emulator-admin.mjs (has admin: true claim)
-                val seededAdmin = auth.signInWithEmailAndPassword("admin@test.com", "password123").await().user!!
-                firestore.collection("users").document(createdUser.uid).update(
-                    mapOf(
-                        "role" to "ADMIN",
-                        "provider" to ""
-                    )
+                val seededAdmin = auth.signInWithEmailAndPassword("lwin09528@gmail.com", "password123").await().user!!
+                seededAdmin.getIdToken(true).await()
+                firestore.collection("users").document(seededAdmin.uid).update(
+                    mapOf("provider" to "")
                 ).await()
-                assertNotNull(seededAdmin.uid)
-                authRepo.signOut(credentialManager = null)
+                authRepo.signOut()
             }
         }
 
         val loginResult = withContext(Dispatchers.IO) {
             withTimeout(TEST_TIMEOUT_MS) {
-                authRepo.signInWithEmail(email, "AdminPass123!", preferredLanguage = "en")
+                authRepo.signInWithEmail("lwin09528@gmail.com", "password123", preferredLanguage = "en")
             }
         }
 
-        assertTrue("Existing ADMIN profile sign-in should succeed: ${loginResult.exceptionOrNull()?.message}", loginResult.isSuccess)
+        assertTrue("Authorized ADMIN profile sign-in should succeed: ${loginResult.exceptionOrNull()?.message}", loginResult.isSuccess)
         val (_, profile) = loginResult.getOrThrow()
         assertEquals("ADMIN", profile.role)
         assertEquals("password", profile.provider)
-    }
-
-    @Test
-    fun signInWithEmail_legacyAdminDocWithEmptyUid_succeedsAndPreservesAdminRole() = runBlocking {
-        val (_, authRepo) = newRepositories()
-        val email = "legacy_admin_${UUID.randomUUID()}@youthverse.test"
-
-        val createdUser = withContext(Dispatchers.IO) {
-            withTimeout(TEST_TIMEOUT_MS) {
-                authRepo.signUpWithEmail(email, "LegacyAdmin123!", "LegacyAdmin123!").getOrThrow().user
-            }
-        }
-
-        withContext(Dispatchers.IO) {
-            withTimeout(TEST_TIMEOUT_MS) {
-                authRepo.signOut(credentialManager = null)
-                val adminUser = auth.signInWithEmailAndPassword("admin@test.com", "password123").await().user!!
-                adminUser.getIdToken(true).await()
-                firestore.collection("users").document(createdUser.uid).update(
-                    mapOf(
-                        "uid" to "",
-                        "role" to "ADMIN",
-                        "provider" to "",
-                        "preferredLanguage" to ""
-                    )
-                ).await()
-                val updatedDoc = firestore.collection("users").document(createdUser.uid).get(com.google.firebase.firestore.Source.SERVER).await()
-                assertEquals("ADMIN", updatedDoc.getString("role"))
-                authRepo.signOut(credentialManager = null)
-            }
-        }
-
-        val loginResult = withContext(Dispatchers.IO) {
-            withTimeout(TEST_TIMEOUT_MS) {
-                authRepo.signInWithEmail(email, "LegacyAdmin123!", preferredLanguage = "en")
-            }
-        }
-
-        assertTrue("Legacy empty-uid ADMIN email login should succeed: ${loginResult.exceptionOrNull()?.message}", loginResult.isSuccess)
-        val (_, profile) = loginResult.getOrThrow()
-        assertEquals("ADMIN", profile.role)
-        assertEquals("password", profile.provider)
-        assertEquals("en", profile.preferredLanguage)
+        assertEquals("aizel", profile.usernameLower)
     }
 
     private companion object {

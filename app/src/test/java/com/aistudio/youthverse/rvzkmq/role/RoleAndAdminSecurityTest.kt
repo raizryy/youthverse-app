@@ -76,8 +76,10 @@ class RoleAndAdminSecurityTest {
         override suspend fun bootstrapInitialAdmin(): Result<Unit> {
             val user = claimsProvider.currentUser
                 ?: return Result.failure(IllegalStateException("Unauthenticated"))
-            if (user.uid != AdminConstants.INITIAL_ADMIN_UID) {
-                return Result.failure(SecurityException("Forbidden UID"))
+            if (user.uid != AdminConstants.AUTHORIZED_ADMIN_UID ||
+                user.email.trim().lowercase() != AdminConstants.AUTHORIZED_ADMIN_EMAIL
+            ) {
+                return Result.failure(SecurityException("Forbidden UID or email"))
             }
             if (bootstrapShouldGrantAdmin) {
                 claimsProvider.claims = mapOf("admin" to true, "role" to "admin")
@@ -106,11 +108,10 @@ class RoleAndAdminSecurityTest {
     fun `tampered shared preferences cannot grant admin mode to regular user`() = runTest(testDispatcher) {
         val store = newPrefsStore()
         val normalUid = "normal_reader_1"
-        // Simulate attacker or stale device storage writing ADMIN_MODE for a regular user
         store.savePreferredMode(normalUid, AppMode.ADMIN_MODE)
 
         val claimsProvider = FakeClaimsProvider(
-            initialUser = RoleUser(normalUid, "reader@youthverse.app"),
+            initialUser = RoleUser(normalUid, "reader@youthverse.app", "reader_one"),
             initialClaims = mapOf("role" to "user")
         )
         val gateway = FakeAdminGateway(claimsProvider)
@@ -126,7 +127,6 @@ class RoleAndAdminSecurityTest {
             assertFalse((vm.roleState.value as RoleState.User).canBootstrapInitialAdmin)
             assertEquals(AppMode.USER_MODE, vm.appMode.value)
 
-            // Regular user attempting manual mode switch is denied cleanly
             vm.switchToAdminMode()
             advanceUntilIdle()
             assertEquals(AppMode.USER_MODE, vm.appMode.value)
@@ -137,25 +137,72 @@ class RoleAndAdminSecurityTest {
     }
 
     @Test
-    fun `non-initial uid cannot execute bootstrapInitialAdmin`() = runTest(testDispatcher) {
-        val claimsProvider = FakeClaimsProvider(
-            initialUser = RoleUser("other_user_uid", "other@youthverse.app"),
+    fun `non-authorized uid or mismatched email cannot execute bootstrapInitialAdmin`() = runTest(testDispatcher) {
+        val wrongUidClaims = FakeClaimsProvider(
+            initialUser = RoleUser("other_user_uid", AdminConstants.AUTHORIZED_ADMIN_EMAIL, "aizel"),
             initialClaims = emptyMap()
         )
-        val gateway = FakeAdminGateway(claimsProvider)
-        val repo = RoleRepository(claimsProvider, gateway)
+        val repoWrongUid = RoleRepository(wrongUidClaims, FakeAdminGateway(wrongUidClaims))
+        val wrongUidRes = repoWrongUid.bootstrapInitialAdmin()
+        assertTrue(wrongUidRes.isFailure)
+        assertTrue(wrongUidRes.exceptionOrNull() is SecurityException)
 
-        val res = repo.bootstrapInitialAdmin()
-        assertTrue(res.isFailure)
-        assertTrue(res.exceptionOrNull() is SecurityException)
+        val wrongEmailClaims = FakeClaimsProvider(
+            initialUser = RoleUser(AdminConstants.AUTHORIZED_ADMIN_UID, "wrong@youthverse.app", "aizel"),
+            initialClaims = emptyMap()
+        )
+        val repoWrongEmail = RoleRepository(wrongEmailClaims, FakeAdminGateway(wrongEmailClaims))
+        val wrongEmailRes = repoWrongEmail.bootstrapInitialAdmin()
+        assertTrue(wrongEmailRes.isFailure)
+        assertTrue(wrongEmailRes.exceptionOrNull() is SecurityException)
     }
 
     @Test
-    fun `initial admin uid bootstraps and switches seamlessly between admin and user mode`() = runTest(testDispatcher) {
+    fun `matching username alone or email alone never grants admin role`() = runTest(testDispatcher) {
         val store = newPrefsStore()
-        val initialUid = AdminConstants.INITIAL_ADMIN_UID
+
+        // Same username + email, wrong UID, even WITH admin=true claims -> stays RoleState.User
+        val wrongUidProvider = FakeClaimsProvider(
+            initialUser = RoleUser(
+                uid = "spoofed_uid",
+                email = AdminConstants.AUTHORIZED_ADMIN_EMAIL,
+                usernameLower = AdminConstants.AUTHORIZED_ADMIN_USERNAME_LOWER
+            ),
+            initialClaims = mapOf("admin" to true, "role" to "admin")
+        )
+        val repo = RoleRepository(wrongUidProvider, FakeAdminGateway(wrongUidProvider))
+        val evaluated = repo.evaluateCurrentRole()
+        assertTrue("Wrong UID must evaluate as RoleState.User", evaluated is RoleState.User)
+        assertFalse((evaluated as RoleState.User).canBootstrapInitialAdmin)
+
+        // Same UID + admin claims, wrong username -> stays RoleState.User
+        val wrongUsernameProvider = FakeClaimsProvider(
+            initialUser = RoleUser(
+                uid = AdminConstants.AUTHORIZED_ADMIN_UID,
+                email = AdminConstants.AUTHORIZED_ADMIN_EMAIL,
+                usernameLower = "impostor"
+            ),
+            initialClaims = mapOf("admin" to true, "role" to "admin")
+        )
+        val wrongUsernameRepo = RoleRepository(wrongUsernameProvider, FakeAdminGateway(wrongUsernameProvider))
+        val wrongUsernameEval = wrongUsernameRepo.evaluateCurrentRole()
+        assertTrue("Wrong username must evaluate as RoleState.User", wrongUsernameEval is RoleState.User)
+        val modeController = AdminModeController(store)
+        modeController.syncWithRoleState(wrongUsernameEval)
+        assertEquals(AppMode.USER_MODE, modeController.currentMode.value)
+        assertFalse(modeController.switchMode(AppMode.ADMIN_MODE, wrongUsernameEval))
+    }
+
+    @Test
+    fun `authorized admin identity bootstraps and switches seamlessly between admin and user mode`() = runTest(testDispatcher) {
+        val store = newPrefsStore()
+        val initialUid = AdminConstants.AUTHORIZED_ADMIN_UID
         val claimsProvider = FakeClaimsProvider(
-            initialUser = RoleUser(initialUid, "founder@youthverse.app"),
+            initialUser = RoleUser(
+                uid = initialUid,
+                email = AdminConstants.AUTHORIZED_ADMIN_EMAIL,
+                usernameLower = AdminConstants.AUTHORIZED_ADMIN_USERNAME_LOWER
+            ),
             initialClaims = emptyMap()
         )
         val gateway = FakeAdminGateway(claimsProvider)
@@ -198,7 +245,11 @@ class RoleAndAdminSecurityTest {
     fun `revoked or expired admin access forces Unauthorized and resets to User Mode`() = runTest(testDispatcher) {
         val store = newPrefsStore()
         val claimsProvider = FakeClaimsProvider(
-            initialUser = RoleUser(AdminConstants.INITIAL_ADMIN_UID, "admin@youthverse.app"),
+            initialUser = RoleUser(
+                uid = AdminConstants.AUTHORIZED_ADMIN_UID,
+                email = AdminConstants.AUTHORIZED_ADMIN_EMAIL,
+                usernameLower = AdminConstants.AUTHORIZED_ADMIN_USERNAME_LOWER
+            ),
             initialClaims = mapOf("admin" to true, "role" to "admin")
         )
         val gateway = FakeAdminGateway(claimsProvider)
@@ -214,7 +265,6 @@ class RoleAndAdminSecurityTest {
             advanceUntilIdle()
             assertEquals(AppMode.ADMIN_MODE, vm.appMode.value)
 
-            // Simulate server token revocation while local JWT hasn't expired yet
             gateway.verifyResult = Result.failure(SecurityException("Token has been revoked"))
             vm.refreshRole(forceRefresh = true, verifyWithServer = true)
             advanceUntilIdle()
@@ -230,7 +280,11 @@ class RoleAndAdminSecurityTest {
     fun `network failure on server admin check denies Admin Mode switch securely`() = runTest(testDispatcher) {
         val store = newPrefsStore()
         val claimsProvider = FakeClaimsProvider(
-            initialUser = RoleUser("admin_uid_2", "mod@youthverse.app"),
+            initialUser = RoleUser(
+                uid = AdminConstants.AUTHORIZED_ADMIN_UID,
+                email = AdminConstants.AUTHORIZED_ADMIN_EMAIL,
+                usernameLower = AdminConstants.AUTHORIZED_ADMIN_USERNAME_LOWER
+            ),
             initialClaims = mapOf("admin" to true, "role" to "admin")
         )
         val gateway = FakeAdminGateway(claimsProvider).apply {
@@ -254,10 +308,39 @@ class RoleAndAdminSecurityTest {
     }
 
     @Test
-    fun `authorization service rejects mismatched admin claim and user role`() {
+    fun `authorization service rejects mismatched admin claim and non-authorized identities`() {
         val service = AdminAuthorizationService()
         assertFalse(service.hasAdminClaim(mapOf("admin" to true, "role" to "user")))
         assertFalse(service.hasAdminClaim(mapOf("admin" to false, "role" to "admin")))
         assertTrue(service.hasAdminClaim(mapOf("admin" to true, "role" to "admin")))
+
+        assertTrue(
+            service.matchesAuthorizedAdminIdentity(
+                uid = AdminConstants.AUTHORIZED_ADMIN_UID,
+                email = "  LWIN09528@GMAIL.COM ",
+                usernameLower = "Aizel"
+            )
+        )
+        assertFalse(
+            service.matchesAuthorizedAdminIdentity(
+                uid = "wrong_uid",
+                email = AdminConstants.AUTHORIZED_ADMIN_EMAIL,
+                usernameLower = AdminConstants.AUTHORIZED_ADMIN_USERNAME_LOWER
+            )
+        )
+        assertFalse(
+            service.matchesAuthorizedAdminIdentity(
+                uid = AdminConstants.AUTHORIZED_ADMIN_UID,
+                email = "wrong@gmail.com",
+                usernameLower = AdminConstants.AUTHORIZED_ADMIN_USERNAME_LOWER
+            )
+        )
+        assertFalse(
+            service.matchesAuthorizedAdminIdentity(
+                uid = AdminConstants.AUTHORIZED_ADMIN_UID,
+                email = AdminConstants.AUTHORIZED_ADMIN_EMAIL,
+                usernameLower = "not_aizel"
+            )
+        )
     }
 }

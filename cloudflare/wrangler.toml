@@ -1,0 +1,22 @@
+name = "youthverse-api"
+main = "src/index.mjs"
+compatibility_date = "2025-10-01"
+workers_dev = true
+
+[vars]
+FIREBASE_PROJECT_ID = "youthverse-yadanarlynn"
+FIREBASE_PROJECT_NUMBER = "197254768036"
+FIREBASE_ANDROID_APP_ID = "1:197254768036:android:4427b759cca729c17d8d31"
+FIRESTORE_DATABASE_ID = "(default)"
+CLOUDINARY_CLOUD_NAME = "do95w9n91"
+AUTHORIZED_ADMIN_UID = "R5idvX3ZhUUieWCi0mYFCESwPSA3"
+AUTHORIZED_ADMIN_EMAIL = "lwin09528@gmail.com"
+AUTHORIZED_ADMIN_USERNAME = "Aizel"
+APP_CHECK_ENFORCEMENT = "strict"
+
+# Provision sensitive values via `wrangler secret put` (never commit):
+#   wrangler secret put FIREBASE_CLIENT_EMAIL
+#   wrangler secret put FIREBASE_PRIVATE_KEY
+#   wrangler secret put FIREBASE_WEB_API_KEY
+#   wrangler secret put CLOUDINARY_API_KEY
+#   wrangler secret put CLOUDINARY_API_SECRET

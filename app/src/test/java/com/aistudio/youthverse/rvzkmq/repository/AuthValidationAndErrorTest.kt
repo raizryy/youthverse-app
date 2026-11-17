@@ -1,18 +1,16 @@
 package com.aistudio.youthverse.rvzkmq.repository
 
-import androidx.credentials.exceptions.GetCredentialCancellationException
-import androidx.credentials.exceptions.GetCredentialCustomException
-import androidx.credentials.exceptions.GetCredentialInterruptedException
-import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
-import androidx.credentials.exceptions.GetCredentialUnsupportedException
-import androidx.credentials.exceptions.NoCredentialException
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
 import com.aistudio.youthverse.rvzkmq.data.repository.AuthRepository
 import com.aistudio.youthverse.rvzkmq.data.repository.AuthValidator
 import com.aistudio.youthverse.rvzkmq.data.repository.ProfileSyncException
 import com.aistudio.youthverse.rvzkmq.data.repository.UserRepository
-import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
+import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -27,6 +25,21 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [36])
 class AuthValidationAndErrorTest {
+
+    @Test
+    fun usernameValidation_enforcesLengthAllowedCharactersAndNormalization() {
+        assertNotNull(AuthValidator.validateUsername(""))
+        assertNotNull(AuthValidator.validateUsername("ab"))
+        assertNotNull(AuthValidator.validateUsername("a".repeat(21)))
+        assertNotNull(AuthValidator.validateUsername("bad-name"))
+        assertNotNull(AuthValidator.validateUsername("bad name"))
+        assertNotNull(AuthValidator.validateUsername("bad@name"))
+
+        assertNull(AuthValidator.validateUsername("abc"))
+        assertNull(AuthValidator.validateUsername("  Aizel_01  "))
+        assertNull(AuthValidator.validateUsername("a".repeat(20)))
+        assertEquals("aizel", AuthValidator.normalizeUsername("  Aizel "))
+    }
 
     @Test
     fun emailValidation_rejectsEmptyAndMalformedEmails() {
@@ -45,8 +58,18 @@ class AuthValidationAndErrorTest {
     }
 
     @Test
-    fun signUpValidation_enforcesPasswordLengthAndConfirmation() {
+    fun signUpValidation_enforcesUsernameEmailPasswordLengthAndConfirmation() {
+        val badUsername = AuthValidator.validateSignUpInput(
+            username = "x",
+            email = "reader@youthverse.app",
+            password = "Password123!",
+            confirmPassword = "Password123!"
+        )
+        assertFalse(badUsername.isValid)
+        assertNotNull(badUsername.usernameError)
+
         val shortPassword = AuthValidator.validateSignUpInput(
+            username = "Reader_One",
             email = "reader@youthverse.app",
             password = "short",
             confirmPassword = "short"
@@ -56,6 +79,7 @@ class AuthValidationAndErrorTest {
         assertNull(shortPassword.confirmPasswordError)
 
         val mismatch = AuthValidator.validateSignUpInput(
+            username = "Reader_One",
             email = "reader@youthverse.app",
             password = "Password123!",
             confirmPassword = "Password456!"
@@ -65,6 +89,7 @@ class AuthValidationAndErrorTest {
         assertEquals("Passwords do not match.", mismatch.confirmPasswordError)
 
         val emptyConfirm = AuthValidator.validateSignUpInput(
+            username = "Reader_One",
             email = "reader@youthverse.app",
             password = "Password123!",
             confirmPassword = ""
@@ -73,6 +98,7 @@ class AuthValidationAndErrorTest {
         assertNotNull(emptyConfirm.confirmPasswordError)
 
         val valid = AuthValidator.validateSignUpInput(
+            username = "Reader_One",
             email = "reader@youthverse.app",
             password = "Password123!",
             confirmPassword = "Password123!"
@@ -82,52 +108,51 @@ class AuthValidationAndErrorTest {
     }
 
     @Test
-    fun signInValidation_rejectsEmptyFieldsAndAcceptsValidInput() {
+    fun signInValidation_supportsBothUsernameAndEmailIdentifiers() {
         val empty = AuthValidator.validateSignInInput("", "")
         assertFalse(empty.isValid)
-        assertNotNull(empty.emailError)
+        assertNotNull(empty.identifierError)
         assertNotNull(empty.passwordError)
 
-        val valid = AuthValidator.validateSignInInput("reader@youthverse.app", "Password123!")
-        assertTrue(valid.isValid)
+        val validEmail = AuthValidator.validateSignInInput("reader@youthverse.app", "Password123!")
+        assertTrue(validEmail.isValid)
+        assertTrue(AuthValidator.isEmailIdentifier("reader@youthverse.app"))
+
+        val validUsername = AuthValidator.validateSignInInput("Reader_One", "Password123!")
+        assertTrue(validUsername.isValid)
+        assertFalse(AuthValidator.isEmailIdentifier("Reader_One"))
+
+        val invalidUsername = AuthValidator.validateSignInInput("a", "Password123!")
+        assertFalse(invalidUsername.isValid)
+        assertNotNull(invalidUsername.usernameError)
     }
 
     @Test
-    fun errorMapping_handlesGoogleCredentialAndFirebaseExceptions() {
-        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
-        val app = if (com.google.firebase.FirebaseApp.getApps(ctx).isEmpty()) {
-            com.google.firebase.FirebaseApp.initializeApp(
+    fun errorMapping_handlesFirebaseAuthAndFirestoreExceptionsCleanly() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val app = if (FirebaseApp.getApps(ctx).isEmpty()) {
+            FirebaseApp.initializeApp(
                 ctx,
-                com.google.firebase.FirebaseOptions.Builder()
+                FirebaseOptions.Builder()
                     .setApplicationId("1:197254768036:android:4427b759cca729c17d8d31")
                     .setProjectId("demo-no-project")
                     .setApiKey("fake-api-key-for-test")
                     .build()
             )
         } else {
-            com.google.firebase.FirebaseApp.getInstance()
+            FirebaseApp.getInstance()
         }
         val repo = AuthRepository(
             auth = FirebaseAuth.getInstance(app),
             userRepository = UserRepository(
-                db = com.google.firebase.firestore.FirebaseFirestore.getInstance(app, "(default)"),
+                db = FirebaseFirestore.getInstance(app, "(default)"),
                 auth = FirebaseAuth.getInstance(app)
             )
         )
 
-        assertTrue(repo.mapAuthException(NoCredentialException()).contains("No Google account"))
-        assertTrue(repo.mapAuthException(GetCredentialCancellationException()).contains("cancelled"))
-        assertTrue(repo.mapAuthException(GetCredentialProviderConfigurationException()).contains("Play services"))
-        assertTrue(repo.mapAuthException(GetCredentialUnsupportedException()).contains("not supported"))
-        assertTrue(repo.mapAuthException(GetCredentialInterruptedException()).contains("interrupted"))
-        assertTrue(repo.mapAuthException(GoogleIdTokenParsingException(RuntimeException("bad token"))).contains("token"))
-        assertTrue(
-            repo.mapAuthException(GetCredentialCustomException("TYPE", "10: DEVELOPER_ERROR"))
-                .contains("SHA-1")
-        )
         assertTrue(
             repo.mapAuthException(FirebaseAuthException("ERROR_WRONG_PASSWORD", "Bad pass"))
-                .contains("Incorrect email or password")
+                .contains("Incorrect username, email, or password")
         )
         assertTrue(
             repo.mapAuthException(FirebaseAuthException("ERROR_EMAIL_ALREADY_IN_USE", "In use"))
@@ -136,6 +161,10 @@ class AuthValidationAndErrorTest {
         assertTrue(
             repo.mapAuthException(FirebaseAuthException("ERROR_OPERATION_NOT_ALLOWED", "Disabled"))
                 .contains("not enabled")
+        )
+        assertTrue(
+            repo.mapAuthException(FirebaseAuthException("ERROR_WEAK_PASSWORD", "Weak"))
+                .contains("at least 8 characters")
         )
 
         val fsDenied = FirebaseFirestoreException("PERMISSION_DENIED", FirebaseFirestoreException.Code.PERMISSION_DENIED)

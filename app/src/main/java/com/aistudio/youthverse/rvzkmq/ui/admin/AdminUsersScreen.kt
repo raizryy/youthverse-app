@@ -48,20 +48,21 @@ fun AdminUsersScreen(
     var filterTab by remember { mutableStateOf("ALL") }
 
     var coinAdjustTarget by remember { mutableStateOf<UserProfile?>(null) }
-    var roleConfirmTarget by remember { mutableStateOf<Pair<UserProfile, Boolean>?>(null) }
     var statusConfirmTarget by remember { mutableStateOf<Pair<UserProfile, String>?>(null) }
     var isProcessingAction by remember { mutableStateOf(false) }
 
     val filteredUsers = remember(users, searchQuery, filterTab) {
         users.filter { user ->
             val matchesFilter = when (filterTab) {
-                "ADMINS" -> user.role.equals("ADMIN", ignoreCase = true)
+                "ADMINS" -> user.uid == AdminConstants.AUTHORIZED_ADMIN_UID &&
+                    user.role.equals("ADMIN", ignoreCase = true)
                 "RESTRICTED" -> user.accountStatus.equals("RESTRICTED", ignoreCase = true)
                 else -> true
             }
             val q = searchQuery.trim().lowercase()
             val matchesQuery = q.isEmpty() ||
                 user.displayName.lowercase().contains(q) ||
+                user.username.lowercase().contains(q) ||
                 user.email.lowercase().contains(q) ||
                 user.uid.lowercase().contains(q)
             matchesFilter && matchesQuery
@@ -80,10 +81,29 @@ fun AdminUsersScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = VioletPrimary.copy(alpha = 0.12f)),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Default.Security, contentDescription = null, tint = CyanAccent)
+                        Text(
+                            text = "Single Administrator Policy: Only @${AdminConstants.AUTHORIZED_ADMIN_USERNAME} (${AdminConstants.AUTHORIZED_ADMIN_EMAIL}) is permitted administrator access.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    label = { Text("Search by name, email, or UID") },
+                    label = { Text("Search by username, name, email, or UID") },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -112,8 +132,8 @@ fun AdminUsersScreen(
                 items(filteredUsers, key = { it.uid.ifBlank { it.id } }) { user ->
                     val targetUid = user.uid.ifBlank { user.id }
                     val isSelf = targetUid == currentAdminUid
-                    val isInitialAdmin = targetUid == AdminConstants.INITIAL_ADMIN_UID
-                    val isUserAdmin = user.role.equals("ADMIN", ignoreCase = true)
+                    val isInitialAdmin = targetUid == AdminConstants.AUTHORIZED_ADMIN_UID
+                    val isUserAdmin = isInitialAdmin && user.role.equals("ADMIN", ignoreCase = true)
                     val isRestricted = user.accountStatus.equals("RESTRICTED", ignoreCase = true)
 
                     Card(
@@ -134,12 +154,21 @@ fun AdminUsersScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = user.displayName.ifBlank { "Reader" } + if (isSelf) " (You)" else "",
+                                        text = user.displayName.ifBlank { user.username.ifBlank { "Reader" } } + if (isSelf) " (You)" else "",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    if (user.username.isNotBlank()) {
+                                        Text(
+                                            text = "@${user.username}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = CyanAccent,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                     Text(
                                         text = user.email.ifBlank { targetUid },
                                         style = MaterialTheme.typography.bodySmall,
@@ -159,7 +188,7 @@ fun AdminUsersScreen(
                                         color = if (isUserAdmin) VioletPrimary.copy(alpha = 0.25f) else CyanAccent.copy(alpha = 0.15f)
                                     ) {
                                         Text(
-                                            text = if (isInitialAdmin) "PRIMARY ADMIN" else if (isUserAdmin) "ADMIN" else "USER",
+                                            text = if (isUserAdmin) "PRIMARY ADMIN" else "USER",
                                             color = if (isUserAdmin) VioletPrimary else CyanAccent,
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Bold,
@@ -206,17 +235,7 @@ fun AdminUsersScreen(
                                 ) {
                                     Icon(Icons.Default.MonetizationOn, contentDescription = null, modifier = Modifier.size(16.dp), tint = AmberGold)
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Coins", maxLines = 1)
-                                }
-
-                                OutlinedButton(
-                                    enabled = !isSelf && !(isUserAdmin && isInitialAdmin),
-                                    onClick = { roleConfirmTarget = user to !isUserAdmin },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(Icons.Default.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(if (isUserAdmin) "Revoke" else "Promote", maxLines = 1)
+                                    Text("Adjust Coins", maxLines = 1)
                                 }
 
                                 OutlinedButton(
@@ -308,50 +327,6 @@ fun AdminUsersScreen(
             },
             dismissButton = {
                 TextButton(enabled = !isProcessingAction, onClick = { coinAdjustTarget = null }) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
-
-    // Role Confirmation Dialog
-    if (roleConfirmTarget != null) {
-        val (target, makeAdmin) = roleConfirmTarget!!
-        AlertDialog(
-            onDismissRequest = { if (!isProcessingAction) roleConfirmTarget = null },
-            title = { Text(if (makeAdmin) "Grant Administrator Role?" else "Revoke Administrator Role?") },
-            text = {
-                Text(
-                    if (makeAdmin) {
-                        "Promote ${target.email.ifBlank { target.uid }} to Administrator? This assigns server custom claims and grants access to Admin Mode."
-                    } else {
-                        "Revoke administrator claims and refresh tokens for ${target.email.ifBlank { target.uid }}?"
-                    }
-                )
-            },
-            confirmButton = {
-                Button(
-                    enabled = !isProcessingAction,
-                    onClick = {
-                        isProcessingAction = true
-                        scope.launch {
-                            val res = adminRepository.updateAdminRole(target.uid.ifBlank { target.id }, makeAdmin)
-                            isProcessingAction = false
-                            roleConfirmTarget = null
-                            if (res.isSuccess) {
-                                snackbarHostState.showSnackbar(if (makeAdmin) "Admin privileges granted" else "Admin privileges revoked")
-                            } else {
-                                snackbarHostState.showSnackbar(res.exceptionOrNull()?.message ?: "Role update failed")
-                            }
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = if (makeAdmin) VioletPrimary else ErrorRed)
-                ) {
-                    Text(if (isProcessingAction) "Updating…" else if (makeAdmin) "Grant Admin" else "Revoke Admin")
-                }
-            },
-            dismissButton = {
-                TextButton(enabled = !isProcessingAction, onClick = { roleConfirmTarget = null }) {
                     Text("Cancel")
                 }
             }

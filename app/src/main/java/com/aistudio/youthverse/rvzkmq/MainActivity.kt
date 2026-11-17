@@ -15,7 +15,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aistudio.youthverse.rvzkmq.data.repository.AdminRepository
@@ -65,9 +64,8 @@ class MainActivity : ComponentActivity() {
     val socialRepository = SocialRepository(this)
     val adminRepository = AdminRepository(this)
     val coinsRepository = CoinsRepository(this)
-    val roleRepository = RoleRepository()
+    val roleRepository = RoleRepository(userRepository = userRepository)
     val adminModeController = AdminModeController(SharedPrefsModeStore(prefs))
-    val credentialManager = CredentialManager.create(this)
 
     val initialThemeMode = runCatching {
       AppThemeMode.valueOf(prefs.getString("theme_mode", AppThemeMode.DARK.name) ?: AppThemeMode.DARK.name)
@@ -134,6 +132,7 @@ class MainActivity : ComponentActivity() {
                   } else {
                     MainAppNavigation(
                       userRepository = userRepository,
+                      authRepository = authRepository,
                       contentRepository = contentRepository,
                       libraryRepository = libraryRepository,
                       socialRepository = socialRepository,
@@ -144,7 +143,7 @@ class MainActivity : ComponentActivity() {
                       },
                       onSignOut = {
                         adminModeController.resetToUserMode()
-                        authViewModel.signOut(credentialManager)
+                        authViewModel.signOut()
                       },
                       authNotice = authNotice,
                       onDismissAuthNotice = { authViewModel.clearAuthNotice() },

@@ -24,12 +24,16 @@ service cloud.firestore {
       return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
-    // Admin authority is granted only by Firebase Admin SDK custom claims.
-    // Email addresses and client-editable Firestore profile fields are NOT authorization.
+    // Single Authorized Administrator policy:
+    // Requires exact UID, exact email, server-issued custom claims, and verified /usernames/aizel ownership.
     function isAdmin() {
       return isSignedIn() &&
+             request.auth.uid == 'R5idvX3ZhUUieWCi0mYFCESwPSA3' &&
+             request.auth.token.get('email', '') == 'lwin09528@gmail.com' &&
              request.auth.token.get('admin', false) == true &&
-             (!('role' in request.auth.token) || request.auth.token.role == 'admin');
+             request.auth.token.get('role', '') == 'admin' &&
+             exists(/databases/$(database)/documents/usernames/aizel) &&
+             get(/databases/$(database)/documents/usernames/aizel).data.uid == 'R5idvX3ZhUUieWCi0mYFCESwPSA3';
     }
 
     function canReadPublishedContent(contentId) {
@@ -46,9 +50,12 @@ service cloud.firestore {
       return data.uid is string && data.uid.size() <= 128 &&
              data.email is string && data.email.size() <= 200 &&
              data.role in ['USER', 'ADMIN'] &&
+             (!('username' in data) || data.username == null || (data.username is string && data.username.size() >= 3 && data.username.size() <= 20 && data.username.matches('^[a-zA-Z0-9_]+$'))) &&
+             (!('usernameLower' in data) || data.usernameLower == null || (data.usernameLower is string && data.usernameLower.size() >= 3 && data.usernameLower.size() <= 20 && data.usernameLower.matches('^[a-z0-9_]+$'))) &&
+             (!('emailVerified' in data) || data.emailVerified is bool) &&
              (!('displayName' in data) || data.displayName == null || (data.displayName is string && data.displayName.size() <= 100)) &&
              (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
-             (!('provider' in data) || data.provider == null || data.provider in ['google', 'password']) &&
+             (!('provider' in data) || data.provider == null || data.provider in ['password']) &&
              (!('preferredLanguage' in data) || data.preferredLanguage == null || data.preferredLanguage in ['my', 'en']) &&
              (!('coinBalance' in data) || data.coinBalance == 0) &&
              (!('accountStatus' in data) || data.accountStatus == 'ACTIVE') &&
@@ -59,9 +66,12 @@ service cloud.firestore {
       return (!('uid' in data) || (data.uid is string && data.uid.size() <= 128)) &&
              (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
              (!('role' in data) || data.role in ['USER', 'ADMIN']) &&
+             (!('username' in data) || (('username' in prev) && data.username == prev.username)) &&
+             (!('usernameLower' in data) || (('usernameLower' in prev) && data.usernameLower == prev.usernameLower)) &&
+             (!('emailVerified' in data) || data.emailVerified is bool) &&
              (!('displayName' in data) || data.displayName == null || (('displayName' in prev) && data.displayName == prev.displayName) || (data.displayName is string && data.displayName.size() <= 100)) &&
              (!('photoUrl' in data) || data.photoUrl == null || (('photoUrl' in prev) && data.photoUrl == prev.photoUrl) || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
-             (!('provider' in data) || data.provider == null || (('provider' in prev) && data.provider == prev.provider) || data.provider in ['google', 'password']) &&
+             (!('provider' in data) || data.provider == null || (('provider' in prev) && data.provider == prev.provider) || data.provider == 'password') &&
              (!('preferredLanguage' in data) || data.preferredLanguage == null || (('preferredLanguage' in prev) && data.preferredLanguage == prev.preferredLanguage) || data.preferredLanguage in ['my', 'en']) &&
              (!('coinBalance' in data) || ((!('coinBalance' in prev) && data.coinBalance == 0) || (('coinBalance' in prev) && data.coinBalance == prev.coinBalance))) &&
              (!('accountStatus' in data) || ((!('accountStatus' in prev) && data.accountStatus == 'ACTIVE') || (('accountStatus' in prev) && data.accountStatus == prev.accountStatus))) &&
@@ -145,6 +155,13 @@ service cloud.firestore {
              (!('reviewText' in data) || data.reviewText == null || (data.reviewText is string && data.reviewText.size() <= 2000)) &&
              (!('userPhotoUrl' in data) || data.userPhotoUrl == null || (data.userPhotoUrl is string && data.userPhotoUrl.size() <= 500)) &&
              (!('updatedAt' in data) || data.updatedAt == null || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
+    // Private Username Registry (written by Cloud Functions Admin SDK only; prevents enumeration and email leakage)
+    match /usernames/{usernameLower} {
+      allow get: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow list: if isAdmin();
+      allow write: if false;
     }
 
     // Admins Collection

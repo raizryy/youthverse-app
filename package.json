@@ -12,7 +12,8 @@
     "verify:phase5": "node scripts/verify-phase5.mjs",
     "verify:phase6": "node scripts/verify-phase6.mjs",
     "verify:phase7": "node scripts/verify-phase7.mjs",
-    "test:emulator-suite": "firebase emulators:exec --project demo-no-project --only firestore,auth \"export FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099; export FIRESTORE_EMULATOR_HOST=127.0.0.1:8085; node --test firestore.test.js && node scripts/seed-emulator-admin.mjs && ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest\""
+    "test:functions:emulator": "firebase emulators:exec --project demo-no-project --only firestore,auth \"export FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099; export FIRESTORE_EMULATOR_HOST=127.0.0.1:8085; npm --prefix functions test\"",
+    "test:emulator-suite": "firebase emulators:exec --project demo-no-project --only firestore,auth \"export FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099; export FIRESTORE_EMULATOR_HOST=127.0.0.1:8085; node --test firestore.test.js && node scripts/seed-emulator-admin.mjs && $( [ -x ./gradlew ] && echo ./gradlew || echo gradle ) --no-daemon --stacktrace :app:testDebugUnitTest\""
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "^4.0.1",

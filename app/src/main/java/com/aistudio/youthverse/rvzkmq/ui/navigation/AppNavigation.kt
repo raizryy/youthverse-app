@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import com.aistudio.youthverse.rvzkmq.data.repository.AdminRepository
+import com.aistudio.youthverse.rvzkmq.data.repository.AuthRepository
 import com.aistudio.youthverse.rvzkmq.data.repository.CoinsRepository
 import com.aistudio.youthverse.rvzkmq.data.repository.ContentRepository
 import com.aistudio.youthverse.rvzkmq.data.repository.LibraryRepository
@@ -56,6 +57,7 @@ sealed class Screen(val route: String) {
 @Composable
 fun MainAppNavigation(
     userRepository: UserRepository,
+    authRepository: AuthRepository? = null,
     contentRepository: ContentRepository,
     libraryRepository: LibraryRepository,
     socialRepository: SocialRepository,
@@ -254,6 +256,7 @@ fun MainAppNavigation(
                 is Screen.Profile -> {
                     ProfileScreen(
                         userRepository = userRepository,
+                        authRepository = authRepository,
                         currentThemeMode = currentThemeMode,
                         onThemeChange = onThemeChange,
                         onNavigateToAdmin = {

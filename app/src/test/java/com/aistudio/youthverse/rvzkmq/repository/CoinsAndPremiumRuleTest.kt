@@ -113,7 +113,7 @@ class CoinsAndPremiumRuleTest : FirestoreEmulatorTestBase() {
 
     @Test
     fun premiumChapterBody_isDeniedToLockedUserAndReadableByAdmin() = runBlocking {
-        signInTestUser("admin@test.com")
+        signInTestUser("lwin09528@gmail.com")
         val contentId = "series_${UUID.randomUUID()}"
         val chapterId = "ch_premium_1"
 

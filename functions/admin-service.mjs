@@ -8,7 +8,11 @@ export class HttpsError extends Error {
   }
 }
 
-export const INITIAL_ADMIN_UID = "R5idvX3ZhUUieWCi0mYFCESwPSA3";
+export const AUTHORIZED_ADMIN_UID = "R5idvX3ZhUUieWCi0mYFCESwPSA3";
+export const INITIAL_ADMIN_UID = AUTHORIZED_ADMIN_UID;
+export const AUTHORIZED_ADMIN_EMAIL = "lwin09528@gmail.com";
+export const AUTHORIZED_ADMIN_USERNAME = "Aizel";
+export const AUTHORIZED_ADMIN_USERNAME_LOWER = "aizel";
 
 const ALLOWED_CONTENT_TYPES = new Set([
   "NOVEL",
@@ -69,15 +73,31 @@ async function writeAuditLog(adminDb, { action, actorUid, targetId = "", metadat
 }
 
 /**
- * Verifies that the caller is authenticated, holds an active (unrevoked, non-disabled)
- * server-issued admin custom claim, and is not restricted in Firestore.
+ * Verifies that the caller matches ALL THREE authorized admin identifiers
+ * (UID, email, and username Aizel), holds an active server-issued admin custom
+ * claim, and is not disabled or restricted.
  */
 export async function requireVerifiedAdmin({ auth, adminAuth, adminDb }) {
   if (!auth || !auth.uid) {
     throw new HttpsError("unauthenticated", "Sign in is required.");
   }
 
+  if (auth.uid !== AUTHORIZED_ADMIN_UID) {
+    throw new HttpsError(
+      "permission-denied",
+      "Administrator access is strictly restricted to the authorized owner account."
+    );
+  }
+
   const tokenClaims = auth.token || {};
+  const tokenEmail = String(tokenClaims.email || "").trim().toLowerCase();
+  if (tokenEmail !== AUTHORIZED_ADMIN_EMAIL) {
+    throw new HttpsError(
+      "permission-denied",
+      "Administrator email identity mismatch."
+    );
+  }
+
   const tokenHasAdmin =
     tokenClaims.admin === true &&
     (tokenClaims.role == null || tokenClaims.role === "admin");
@@ -97,6 +117,14 @@ export async function requireVerifiedAdmin({ auth, adminAuth, adminDb }) {
 
   if (userRecord.disabled) {
     throw new HttpsError("permission-denied", "This administrator account has been disabled.");
+  }
+
+  const liveEmail = String(userRecord.email || "").trim().toLowerCase();
+  if (liveEmail !== AUTHORIZED_ADMIN_EMAIL) {
+    throw new HttpsError(
+      "permission-denied",
+      "Authenticated Firebase email does not match the authorized administrator email."
+    );
   }
 
   const liveClaims = userRecord.customClaims || {};
@@ -120,49 +148,78 @@ export async function requireVerifiedAdmin({ auth, adminAuth, adminDb }) {
     }
   }
 
-  const userSnap = await adminDb.collection("users").doc(auth.uid).get();
-  if (userSnap.exists && userSnap.data()?.accountStatus === "RESTRICTED") {
-    throw new HttpsError("permission-denied", "This administrator account is restricted.");
+  const [userSnap, usernameSnap] = await Promise.all([
+    adminDb.collection("users").doc(auth.uid).get(),
+    adminDb.collection("usernames").doc(AUTHORIZED_ADMIN_USERNAME_LOWER).get(),
+  ]);
+
+  if (!usernameSnap.exists || usernameSnap.data()?.uid !== AUTHORIZED_ADMIN_UID) {
+    throw new HttpsError(
+      "permission-denied",
+      "Authorized administrator username verification failed."
+    );
+  }
+
+  if (userSnap.exists) {
+    const userData = userSnap.data();
+    if (userData?.accountStatus === "RESTRICTED") {
+      throw new HttpsError("permission-denied", "This administrator account is restricted.");
+    }
+    const profileUsernameLower = String(userData?.usernameLower || "").trim().toLowerCase();
+    if (profileUsernameLower && profileUsernameLower !== AUTHORIZED_ADMIN_USERNAME_LOWER) {
+      throw new HttpsError(
+        "permission-denied",
+        "Administrator profile username mismatch."
+      );
+    }
   }
 
   return {
     uid: auth.uid,
-    email: userRecord.email || tokenClaims.email || "",
+    email: AUTHORIZED_ADMIN_EMAIL,
+    username: AUTHORIZED_ADMIN_USERNAME,
     claims: liveClaims,
   };
 }
 
 /**
- * One-time server-enforced bootstrap strictly for INITIAL_ADMIN_UID.
- * Verifies the UID exists in Firebase Auth before assigning claims and locks
- * /system/adminBootstrap so it cannot be re-executed or abused publicly.
+ * One-time server-enforced bootstrap strictly for the authorized administrator
+ * matching UID R5idvX3ZhUUieWCi0mYFCESwPSA3 and email lwin09528@gmail.com.
  */
 export async function bootstrapInitialAdminHandler({ auth, adminAuth, adminDb }) {
   if (!auth || !auth.uid) {
     throw new HttpsError("unauthenticated", "Sign in is required.");
   }
-  if (auth.uid !== INITIAL_ADMIN_UID) {
+  if (auth.uid !== AUTHORIZED_ADMIN_UID) {
     throw new HttpsError(
       "permission-denied",
-      "Bootstrap is strictly restricted to the designated initial administrator UID."
+      "Bootstrap is strictly restricted to the authorized administrator UID."
     );
   }
 
   let userRecord;
   try {
-    userRecord = await adminAuth.getUser(INITIAL_ADMIN_UID);
+    userRecord = await adminAuth.getUser(AUTHORIZED_ADMIN_UID);
   } catch (err) {
     if (err?.code === "auth/user-not-found") {
       throw new HttpsError(
         "failed-precondition",
-        "Initial administrator UID was not found in Firebase Authentication."
+        "Authorized administrator UID was not found in Firebase Authentication."
       );
     }
-    throw new HttpsError("internal", "Unable to inspect initial administrator account.");
+    throw new HttpsError("internal", "Unable to inspect authorized administrator account.");
   }
 
   if (userRecord.disabled) {
-    throw new HttpsError("failed-precondition", "Initial administrator account is disabled.");
+    throw new HttpsError("failed-precondition", "Authorized administrator account is disabled.");
+  }
+
+  const liveEmail = String(userRecord.email || "").trim().toLowerCase();
+  if (liveEmail !== AUTHORIZED_ADMIN_EMAIL) {
+    throw new HttpsError(
+      "permission-denied",
+      "Authorized administrator email verification failed."
+    );
   }
 
   const bootstrapRef = adminDb.collection("system").doc("adminBootstrap");
@@ -179,44 +236,71 @@ export async function bootstrapInitialAdminHandler({ auth, adminAuth, adminDb })
     admin: true,
     role: "admin",
   };
-  await adminAuth.setCustomUserClaims(INITIAL_ADMIN_UID, newClaims);
+  await adminAuth.setCustomUserClaims(AUTHORIZED_ADMIN_UID, newClaims);
 
-  const userRef = adminDb.collection("users").doc(INITIAL_ADMIN_UID);
-  const adminRef = adminDb.collection("admins").doc(INITIAL_ADMIN_UID);
+  const userRef = adminDb.collection("users").doc(AUTHORIZED_ADMIN_UID);
+  const adminRef = adminDb.collection("admins").doc(AUTHORIZED_ADMIN_UID);
+  const usernameRef = adminDb.collection("usernames").doc(AUTHORIZED_ADMIN_USERNAME_LOWER);
 
   await adminDb.runTransaction(async (tx) => {
-    const lockSnap = await tx.get(bootstrapRef);
+    const [lockSnap, userSnap, usernameSnap] = await Promise.all([
+      tx.get(bootstrapRef),
+      tx.get(userRef),
+      tx.get(usernameRef),
+    ]);
+
     if (lockSnap.exists && lockSnap.data()?.completed === true) {
       throw new HttpsError(
         "failed-precondition",
         "Initial administrator bootstrap has already been completed."
       );
     }
-    const userSnap = await tx.get(userRef);
+
+    if (usernameSnap.exists && usernameSnap.data()?.uid !== AUTHORIZED_ADMIN_UID) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Authorized administrator username is already assigned to another account."
+      );
+    }
 
     tx.set(bootstrapRef, {
       completed: true,
-      initialAdminUid: INITIAL_ADMIN_UID,
+      initialAdminUid: AUTHORIZED_ADMIN_UID,
+      authorizedAdminEmail: AUTHORIZED_ADMIN_EMAIL,
+      authorizedAdminUsername: AUTHORIZED_ADMIN_USERNAME,
       completedBy: auth.uid,
       completedAt: FieldValue.serverTimestamp(),
     });
 
+    tx.set(usernameRef, {
+      username: AUTHORIZED_ADMIN_USERNAME,
+      usernameLower: AUTHORIZED_ADMIN_USERNAME_LOWER,
+      uid: AUTHORIZED_ADMIN_UID,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+
     if (userSnap.exists) {
       tx.update(userRef, {
-        uid: INITIAL_ADMIN_UID,
-        email: userRecord.email || userSnap.data()?.email || "",
+        uid: AUTHORIZED_ADMIN_UID,
+        username: AUTHORIZED_ADMIN_USERNAME,
+        usernameLower: AUTHORIZED_ADMIN_USERNAME_LOWER,
+        email: AUTHORIZED_ADMIN_EMAIL,
+        emailVerified: Boolean(userRecord.emailVerified),
         role: "ADMIN",
         accountStatus: "ACTIVE",
         updatedAt: FieldValue.serverTimestamp(),
       });
     } else {
       tx.set(userRef, {
-        uid: INITIAL_ADMIN_UID,
-        email: userRecord.email || "",
-        displayName: userRecord.displayName || "Initial Administrator",
+        uid: AUTHORIZED_ADMIN_UID,
+        username: AUTHORIZED_ADMIN_USERNAME,
+        usernameLower: AUTHORIZED_ADMIN_USERNAME_LOWER,
+        email: AUTHORIZED_ADMIN_EMAIL,
+        displayName: userRecord.displayName || AUTHORIZED_ADMIN_USERNAME,
         photoUrl: userRecord.photoURL || "",
         provider: "password",
         role: "ADMIN",
+        emailVerified: Boolean(userRecord.emailVerified),
         preferredLanguage: "my",
         coinBalance: 0,
         accountStatus: "ACTIVE",
@@ -226,8 +310,9 @@ export async function bootstrapInitialAdminHandler({ auth, adminAuth, adminDb })
     }
 
     tx.set(adminRef, {
-      uid: INITIAL_ADMIN_UID,
-      email: userRecord.email || "",
+      uid: AUTHORIZED_ADMIN_UID,
+      username: AUTHORIZED_ADMIN_USERNAME,
+      email: AUTHORIZED_ADMIN_EMAIL,
       role: "admin",
       addedAt: FieldValue.serverTimestamp(),
       addedBy: "bootstrapInitialAdmin",
@@ -237,12 +322,14 @@ export async function bootstrapInitialAdminHandler({ auth, adminAuth, adminDb })
   await writeAuditLog(adminDb, {
     action: "BOOTSTRAP_INITIAL_ADMIN",
     actorUid: auth.uid,
-    targetId: INITIAL_ADMIN_UID,
+    targetId: AUTHORIZED_ADMIN_UID,
   });
 
   return {
     bootstrapped: true,
-    uid: INITIAL_ADMIN_UID,
+    uid: AUTHORIZED_ADMIN_UID,
+    username: AUTHORIZED_ADMIN_USERNAME,
+    email: AUTHORIZED_ADMIN_EMAIL,
     admin: true,
     role: "admin",
   };
@@ -253,6 +340,7 @@ export async function verifyAdminAccessHandler({ auth, adminAuth, adminDb }) {
   return {
     authorized: true,
     uid: actor.uid,
+    username: actor.username,
     admin: true,
     role: "admin",
     isInitialAdmin: actor.uid === INITIAL_ADMIN_UID,
@@ -260,7 +348,7 @@ export async function verifyAdminAccessHandler({ auth, adminAuth, adminDb }) {
 }
 
 export async function updateAdminRoleHandler({ auth, data, adminAuth, adminDb }) {
-  const actor = await requireVerifiedAdmin({ auth, adminAuth, adminDb });
+  await requireVerifiedAdmin({ auth, adminAuth, adminDb });
   const targetUid = assertValidId(data?.targetUid, "targetUid");
   const makeAdmin = data?.admin === undefined ? true : Boolean(data.admin);
 
@@ -268,73 +356,10 @@ export async function updateAdminRoleHandler({ auth, data, adminAuth, adminDb })
     return revokeAdminRoleHandler({ auth, data: { targetUid }, adminAuth, adminDb });
   }
 
-  if (targetUid === actor.uid) {
-    throw new HttpsError(
-      "failed-precondition",
-      "Administrators cannot modify their own privileges."
-    );
-  }
-
-  let targetUser;
-  try {
-    targetUser = await adminAuth.getUser(targetUid);
-  } catch (err) {
-    if (err?.code === "auth/user-not-found") {
-      throw new HttpsError("not-found", "Target user was not found.");
-    }
-    throw new HttpsError("internal", "Unable to inspect target user.");
-  }
-
-  const updatedClaims = {
-    ...(targetUser.customClaims || {}),
-    admin: true,
-    role: "admin",
-  };
-  await adminAuth.setCustomUserClaims(targetUid, updatedClaims);
-
-  const userRef = adminDb.collection("users").doc(targetUid);
-  const userSnap = await userRef.get();
-  if (userSnap.exists) {
-    await userRef.update({
-      role: "ADMIN",
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-  } else {
-    await userRef.set({
-      uid: targetUid,
-      email: targetUser.email || "",
-      displayName: targetUser.displayName || "Admin",
-      photoUrl: targetUser.photoURL || "",
-      provider: "password",
-      role: "ADMIN",
-      preferredLanguage: "my",
-      coinBalance: 0,
-      accountStatus: "ACTIVE",
-      createdAt: FieldValue.serverTimestamp(),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-  }
-
-  await adminDb.collection("admins").doc(targetUid).set({
-    uid: targetUid,
-    email: targetUser.email || "",
-    role: "admin",
-    addedAt: FieldValue.serverTimestamp(),
-    addedBy: actor.uid,
-  });
-
-  await writeAuditLog(adminDb, {
-    action: "GRANT_ADMIN_ROLE",
-    actorUid: actor.uid,
-    targetId: targetUid,
-  });
-
-  return {
-    updated: true,
-    targetUid,
-    admin: true,
-    role: "admin",
-  };
+  throw new HttpsError(
+    "permission-denied",
+    "Single-administrator policy is enforced. Additional administrator accounts cannot be created or promoted."
+  );
 }
 
 export async function revokeAdminRoleHandler({ auth, data, adminAuth, adminDb }) {
