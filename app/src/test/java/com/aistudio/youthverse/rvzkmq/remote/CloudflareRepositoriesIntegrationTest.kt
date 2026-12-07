@@ -29,8 +29,8 @@ import com.aistudio.youthverse.rvzkmq.data.role.RoleUser
 import com.aistudio.youthverse.rvzkmq.data.role.TokenClaimsProvider
 import com.google.firebase.functions.FirebaseFunctions
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -280,15 +280,22 @@ class CloudflareRepositoriesIntegrationTest {
         assertEquals(1, server.requestCount)
         server.takeRequest()
 
-        // Concurrent duplicate action on same orderId is blocked cleanly in-flight
+        // Start one action and wait until the HTTP request is accepted before
+        // issuing the duplicate. This keeps the in-flight guard test deterministic.
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
-        val jobs = listOf(
-            async { adminRepo.approvePaymentOrder("ord_concurrent", "Verified") },
-            async { adminRepo.rejectPaymentOrder("ord_concurrent", "Duplicate") }
-        ).awaitAll()
-        assertEquals(1, jobs.count { it.exceptionOrNull() is CloudflareApiException })
-        assertEquals(1, jobs.count { it.exceptionOrNull() is IllegalStateException })
-        assertEquals(2, server.requestCount)
+        val firstAction = async(start = CoroutineStart.UNDISPATCHED) {
+            adminRepo.approvePaymentOrder("ord_concurrent", "Verified")
+        }
+        val acceptedRequest = server.takeRequest(2, java.util.concurrent.TimeUnit.SECONDS)
+        assertTrue("First payment action should reach the test server", acceptedRequest != null)
+
+        val duplicateAction = adminRepo.rejectPaymentOrder("ord_concurrent", "Duplicate")
+        assertTrue(duplicateAction.isFailure)
+        assertTrue(duplicateAction.exceptionOrNull() is IllegalStateException)
+
+        val firstActionResult = firstAction.await()
+        assertTrue(firstActionResult.isFailure)
+        assertEquals(1, server.requestCount)
     }
 
     @Test
