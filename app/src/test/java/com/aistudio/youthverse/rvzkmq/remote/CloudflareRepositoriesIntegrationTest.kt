@@ -30,24 +30,28 @@ import com.aistudio.youthverse.rvzkmq.data.role.TokenClaimsProvider
 import com.google.firebase.functions.FirebaseFunctions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [36])
@@ -281,28 +285,25 @@ class CloudflareRepositoriesIntegrationTest {
         assertEquals(1, server.requestCount)
         server.takeRequest()
 
-        // Concurrent duplicate action on same orderId is blocked cleanly in-flight
+        // Hold one request open, then verify a competing action is rejected locally.
+        // Waiting for MockWebServer to receive the first request makes the in-flight
+        // state observable and avoids relying on TestDispatcher scheduling order.
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
-        // Start the first request immediately so its in-flight guard is acquired
-        // before scheduling the competing action. This avoids scheduler-dependent races.
         val firstAction = async(start = CoroutineStart.UNDISPATCHED) {
             adminRepo.approvePaymentOrder("ord_concurrent", "Verified")
         }
-        val duplicateAction = async(start = CoroutineStart.UNDISPATCHED) {
-            adminRepo.rejectPaymentOrder("ord_concurrent", "Duplicate")
+        val firstRequest = withContext(Dispatchers.IO) {
+            server.takeRequest(2, TimeUnit.SECONDS)
         }
-        val jobs = listOf(firstAction, duplicateAction).awaitAll()
-        assertEquals(
-            "Exactly one action should reach the network; the other must be rejected by the in-flight guard.",
-            1,
-            jobs.count { it.exceptionOrNull() is CloudflareApiException }
-        )
-        assertEquals(
-            "The competing action should fail locally without sending another request.",
-            1,
-            jobs.count { it.exceptionOrNull() is IllegalStateException }
-        )
-        assertEquals("Only the timeout request and one guarded request should exist.", 2, server.requestCount)
+        assertNotNull("The first payment action must reach the server.", firstRequest)
+
+        val duplicate = adminRepo.rejectPaymentOrder("ord_concurrent", "Duplicate")
+        assertTrue(duplicate.isFailure)
+        assertTrue(duplicate.exceptionOrNull() is IllegalStateException)
+
+        val firstResult = firstAction.await()
+        assertTrue("The held request should end as a timeout/network failure.", firstResult.isFailure)
+        assertEquals("Only one request should be sent for the concurrent order action.", 2, server.requestCount)
     }
 
     @Test
