@@ -139,6 +139,9 @@ jobs:
       - name: Run Cloud Functions unit tests
         run: npm run test:functions
 
+      - name: Run Cloudflare Worker unit tests
+        run: npm --prefix cloudflare test
+
       - name: Compile Android debug APK
         run: ./gradlew --no-daemon --stacktrace :app:assembleDebug
 

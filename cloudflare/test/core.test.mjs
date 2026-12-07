@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 
-import workerApp from "../src/index.mjs";
+import workerApp, { readJsonBody } from "../src/index.mjs";
 import {
   AUTHORIZED_ADMIN_EMAIL,
   AUTHORIZED_ADMIN_UID,
@@ -369,6 +369,33 @@ test("requireVerifiedAdmin enforces UID + email + claims + revocation + /usernam
 
   await assert.rejects(
     requireVerifiedAdmin({
+      auth: { ...validAuth, token: { ...validAuth.token, role: undefined } },
+      identityClient: mockIdentity,
+      firestoreClient: mockFirestore,
+    }),
+    { code: "permission-denied" }
+  );
+
+  await assert.rejects(
+    requireVerifiedAdmin({
+      auth: validAuth,
+      identityClient: {
+        getUser: async () => ({
+          uid: AUTHORIZED_ADMIN_UID,
+          email: AUTHORIZED_ADMIN_EMAIL,
+          emailVerified: true,
+          disabled: false,
+          validSince: 900,
+          customClaims: { admin: true },
+        }),
+      },
+      firestoreClient: mockFirestore,
+    }),
+    { code: "permission-denied" }
+  );
+
+  await assert.rejects(
+    requireVerifiedAdmin({
       auth: { ...validAuth, token: { ...validAuth.token, auth_time: 800 } },
       identityClient: mockIdentity,
       firestoreClient: mockFirestore,
@@ -435,4 +462,51 @@ test("Worker entrypoint health route and strict App Check enforcement behave cor
   await idClient.setCustomUserClaims(AUTHORIZED_ADMIN_UID, { admin: true, role: "admin" });
   assert.equal(calls[0].body.localId, AUTHORIZED_ADMIN_UID);
   assert.equal(calls[0].body.customAttributes, JSON.stringify({ admin: true, role: "admin" }));
+});
+
+
+test("readJsonBody accepts valid chunked JSON without Content-Length", async () => {
+  const encoder = new TextEncoder();
+  const parts = [encoder.encode('{"title":'), encoder.encode('"YouthVerse"}')];
+  const body = new ReadableStream({
+    start(controller) {
+      for (const part of parts) controller.enqueue(part);
+      controller.close();
+    },
+  });
+  const request = new Request("https://api.example.com/api/v1/admin/create-series", {
+    method: "POST",
+    body,
+    duplex: "half",
+  });
+  assert.equal(request.headers.has("content-length"), false);
+  assert.deepEqual(await readJsonBody(request), { title: "YouthVerse" });
+});
+
+test("readJsonBody rejects oversized chunked bodies by UTF-8 byte count", async () => {
+  const oversized = new Uint8Array(1024 * 1024 + 1);
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(oversized.subarray(0, 512 * 1024));
+      controller.enqueue(oversized.subarray(512 * 1024));
+      controller.close();
+    },
+  });
+  const request = new Request("https://api.example.com/api/v1/admin/create-series", {
+    method: "POST",
+    body,
+    duplex: "half",
+  });
+  await assert.rejects(readJsonBody(request), { code: "invalid-argument" });
+});
+
+test("readJsonBody rejects multibyte payloads that exceed the byte limit", async () => {
+  const payload = JSON.stringify({ text: "😀".repeat(300_000) });
+  assert.ok(payload.length < 1024 * 1024);
+  assert.ok(new TextEncoder().encode(payload).byteLength > 1024 * 1024);
+  const request = new Request("https://api.example.com/api/v1/admin/create-series", {
+    method: "POST",
+    body: payload,
+  });
+  await assert.rejects(readJsonBody(request), { code: "invalid-argument" });
 });

@@ -29,24 +29,29 @@ import com.aistudio.youthverse.rvzkmq.data.role.RoleUser
 import com.aistudio.youthverse.rvzkmq.data.role.TokenClaimsProvider
 import com.google.firebase.functions.FirebaseFunctions
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [36])
@@ -273,22 +278,42 @@ class CloudflareRepositoriesIntegrationTest {
     fun adminRepository_paymentApproval_guardsDuplicates_andNeverAutoRetriesTimeout() = runTest {
         val adminRepo = createAdminRepository()
 
-        // Timeout rejects without automatic retry & without Firebase fallback
+        // Timeout rejects without automatic retry & without Firebase fallback.
+        // Inspect the actual request queue rather than relying on requestCount, whose
+        // semantics vary across MockWebServer versions.
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
         val timedOut = adminRepo.approvePaymentOrder("ord_100", "Verified")
         assertTrue(timedOut.isFailure)
-        assertEquals(1, server.requestCount)
-        server.takeRequest()
+        val timeoutRequest = withContext(Dispatchers.IO) {
+            server.takeRequest(2, TimeUnit.SECONDS)
+        }
+        assertNotNull("The timed-out payment action must reach the server once.", timeoutRequest)
+        assertEquals("/api/v1/admin/approve-payment-order", timeoutRequest?.path)
 
-        // Concurrent duplicate action on same orderId is blocked cleanly in-flight
+        // Hold one request open, then verify a competing action is rejected locally.
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
-        val jobs = listOf(
-            async { adminRepo.approvePaymentOrder("ord_concurrent", "Verified") },
-            async { adminRepo.rejectPaymentOrder("ord_concurrent", "Duplicate") }
-        ).awaitAll()
-        assertEquals(1, jobs.count { it.exceptionOrNull() is CloudflareApiException })
-        assertEquals(1, jobs.count { it.exceptionOrNull() is IllegalStateException })
-        assertEquals(2, server.requestCount)
+        val firstAction = async(start = CoroutineStart.UNDISPATCHED) {
+            adminRepo.approvePaymentOrder("ord_concurrent", "Verified")
+        }
+        val firstRequest = withContext(Dispatchers.IO) {
+            server.takeRequest(2, TimeUnit.SECONDS)
+        }
+        assertNotNull("The first concurrent payment action must reach the server.", firstRequest)
+        assertTrue(firstRequest?.body?.readUtf8()?.contains("ord_concurrent") == true)
+
+        val duplicate = adminRepo.rejectPaymentOrder("ord_concurrent", "Duplicate")
+        assertTrue(duplicate.isFailure)
+        assertTrue(duplicate.exceptionOrNull() is IllegalStateException)
+
+        val firstResult = firstAction.await()
+        assertTrue("The held request should end as a timeout/network failure.", firstResult.isFailure)
+        val unexpectedDuplicateRequest = withContext(Dispatchers.IO) {
+            server.takeRequest(200, TimeUnit.MILLISECONDS)
+        }
+        assertTrue(
+            "A duplicate approve/reject action must not reach the network.",
+            unexpectedDuplicateRequest == null
+        )
     }
 
     @Test

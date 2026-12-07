@@ -45,13 +45,52 @@ import { deleteContentCascadeHandler } from "./handlers/content-cascade-handlers
 const MAX_REQUEST_BYTES = 1024 * 1024; // 1 MiB safety cap for JSON RPC calls
 
 export async function readJsonBody(request) {
-  const contentLength = Number(request.headers.get("content-length") || 0);
-  if (Number.isFinite(contentLength) && contentLength > MAX_REQUEST_BYTES) {
-    throw new ApiError("invalid-argument", "Request body exceeds maximum allowed size.");
+  const rawContentLength = request.headers.get("content-length");
+  if (rawContentLength !== null) {
+    const contentLength = Number(rawContentLength);
+    if (!Number.isSafeInteger(contentLength) || contentLength < 0) {
+      throw new ApiError("invalid-argument", "Invalid Content-Length header.");
+    }
+    if (contentLength > MAX_REQUEST_BYTES) {
+      throw new ApiError("invalid-argument", "Request body exceeds maximum allowed size.");
+    }
   }
-  const text = await request.text();
-  if (text.length > MAX_REQUEST_BYTES) {
-    throw new ApiError("invalid-argument", "Request body exceeds maximum allowed size.");
+
+  // Enforce the limit while streaming so chunked or misleading Content-Length
+  // requests cannot force the Worker to buffer an unbounded body in memory.
+  const reader = request.body?.getReader();
+  if (!reader) return {};
+  const chunks = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_REQUEST_BYTES) {
+        await reader.cancel("Request body exceeds maximum allowed size.");
+        throw new ApiError("invalid-argument", "Request body exceeds maximum allowed size.");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  if (totalBytes === 0) return {};
+  const bytes = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  let text;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw new ApiError("invalid-argument", "Request body must be valid UTF-8.");
   }
   if (!text.trim()) return {};
   try {
