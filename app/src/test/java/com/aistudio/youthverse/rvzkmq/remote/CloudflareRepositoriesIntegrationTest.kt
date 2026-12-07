@@ -288,7 +288,7 @@ class CloudflareRepositoriesIntegrationTest {
             server.takeRequest(2, TimeUnit.SECONDS)
         }
         assertNotNull("The timed-out payment action must reach the server once.", timeoutRequest)
-        assertEquals("/api/v1/admin/approve-payment", timeoutRequest?.path)
+        assertEquals("/api/v1/admin/approve-payment-order", timeoutRequest?.path)
 
         // Hold one request open, then verify a competing action is rejected locally.
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
