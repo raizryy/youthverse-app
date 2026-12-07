@@ -278,16 +278,19 @@ class CloudflareRepositoriesIntegrationTest {
     fun adminRepository_paymentApproval_guardsDuplicates_andNeverAutoRetriesTimeout() = runTest {
         val adminRepo = createAdminRepository()
 
-        // Timeout rejects without automatic retry & without Firebase fallback
+        // Timeout rejects without automatic retry & without Firebase fallback.
+        // Inspect the actual request queue rather than relying on requestCount, whose
+        // semantics vary across MockWebServer versions.
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
         val timedOut = adminRepo.approvePaymentOrder("ord_100", "Verified")
         assertTrue(timedOut.isFailure)
-        assertEquals(1, server.requestCount)
-        server.takeRequest()
+        val timeoutRequest = withContext(Dispatchers.IO) {
+            server.takeRequest(2, TimeUnit.SECONDS)
+        }
+        assertNotNull("The timed-out payment action must reach the server once.", timeoutRequest)
+        assertEquals("/api/v1/admin/approve-payment", timeoutRequest?.path)
 
         // Hold one request open, then verify a competing action is rejected locally.
-        // Waiting for MockWebServer to receive the first request makes the in-flight
-        // state observable and avoids relying on TestDispatcher scheduling order.
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
         val firstAction = async(start = CoroutineStart.UNDISPATCHED) {
             adminRepo.approvePaymentOrder("ord_concurrent", "Verified")
@@ -295,7 +298,8 @@ class CloudflareRepositoriesIntegrationTest {
         val firstRequest = withContext(Dispatchers.IO) {
             server.takeRequest(2, TimeUnit.SECONDS)
         }
-        assertNotNull("The first payment action must reach the server.", firstRequest)
+        assertNotNull("The first concurrent payment action must reach the server.", firstRequest)
+        assertTrue(firstRequest?.body?.readUtf8()?.contains("ord_concurrent") == true)
 
         val duplicate = adminRepo.rejectPaymentOrder("ord_concurrent", "Duplicate")
         assertTrue(duplicate.isFailure)
@@ -303,7 +307,13 @@ class CloudflareRepositoriesIntegrationTest {
 
         val firstResult = firstAction.await()
         assertTrue("The held request should end as a timeout/network failure.", firstResult.isFailure)
-        assertEquals("Only one request should be sent for the concurrent order action.", 2, server.requestCount)
+        val unexpectedDuplicateRequest = withContext(Dispatchers.IO) {
+            server.takeRequest(200, TimeUnit.MILLISECONDS)
+        }
+        assertTrue(
+            "A duplicate approve/reject action must not reach the network.",
+            unexpectedDuplicateRequest == null
+        )
     }
 
     @Test
