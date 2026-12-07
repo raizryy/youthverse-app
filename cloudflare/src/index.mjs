@@ -45,14 +45,46 @@ import { deleteContentCascadeHandler } from "./handlers/content-cascade-handlers
 const MAX_REQUEST_BYTES = 1024 * 1024; // 1 MiB safety cap for JSON RPC calls
 
 export async function readJsonBody(request) {
-  const contentLength = Number(request.headers.get("content-length") || 0);
-  if (Number.isFinite(contentLength) && contentLength > MAX_REQUEST_BYTES) {
-    throw new ApiError("invalid-argument", "Request body exceeds maximum allowed size.");
+  const contentLengthHeader = request.headers.get("content-length");
+  if (contentLengthHeader !== null) {
+    const contentLength = Number(contentLengthHeader);
+    if (Number.isFinite(contentLength) && contentLength > MAX_REQUEST_BYTES) {
+      throw new ApiError("invalid-argument", "Request body exceeds maximum allowed size.");
+    }
   }
-  const text = await request.text();
-  if (text.length > MAX_REQUEST_BYTES) {
-    throw new ApiError("invalid-argument", "Request body exceeds maximum allowed size.");
+
+  if (!request.body) return {};
+
+  // Enforce the limit while streaming so chunked/unknown-length requests cannot
+  // force the Worker to buffer an unbounded body before validation.
+  const reader = request.body.getReader();
+  const chunks = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!(value instanceof Uint8Array)) {
+        throw new ApiError("invalid-argument", "Request body must contain byte data.");
+      }
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_REQUEST_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw new ApiError("invalid-argument", "Request body exceeds maximum allowed size.");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
   }
+
+  const bytes = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  const text = new TextDecoder().decode(bytes);
   if (!text.trim()) return {};
   try {
     const parsed = JSON.parse(text);
