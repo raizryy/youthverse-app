@@ -29,6 +29,7 @@ import com.aistudio.youthverse.rvzkmq.data.role.RoleUser
 import com.aistudio.youthverse.rvzkmq.data.role.TokenClaimsProvider
 import com.google.firebase.functions.FirebaseFunctions
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.Flow
@@ -282,13 +283,26 @@ class CloudflareRepositoriesIntegrationTest {
 
         // Concurrent duplicate action on same orderId is blocked cleanly in-flight
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
-        val jobs = listOf(
-            async { adminRepo.approvePaymentOrder("ord_concurrent", "Verified") },
-            async { adminRepo.rejectPaymentOrder("ord_concurrent", "Duplicate") }
-        ).awaitAll()
-        assertEquals(1, jobs.count { it.exceptionOrNull() is CloudflareApiException })
-        assertEquals(1, jobs.count { it.exceptionOrNull() is IllegalStateException })
-        assertEquals(2, server.requestCount)
+        // Start the first request immediately so its in-flight guard is acquired
+        // before scheduling the competing action. This avoids scheduler-dependent races.
+        val firstAction = async(start = CoroutineStart.UNDISPATCHED) {
+            adminRepo.approvePaymentOrder("ord_concurrent", "Verified")
+        }
+        val duplicateAction = async(start = CoroutineStart.UNDISPATCHED) {
+            adminRepo.rejectPaymentOrder("ord_concurrent", "Duplicate")
+        }
+        val jobs = listOf(firstAction, duplicateAction).awaitAll()
+        assertEquals(
+            "Exactly one action should reach the network; the other must be rejected by the in-flight guard.",
+            1,
+            jobs.count { it.exceptionOrNull() is CloudflareApiException }
+        )
+        assertEquals(
+            "The competing action should fail locally without sending another request.",
+            1,
+            jobs.count { it.exceptionOrNull() is IllegalStateException }
+        )
+        assertEquals("Only the timeout request and one guarded request should exist.", 2, server.requestCount)
     }
 
     @Test
