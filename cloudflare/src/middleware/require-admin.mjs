@@ -34,7 +34,7 @@ export async function requireVerifiedAdmin({ auth, identityClient, firestoreClie
   }
 
   const tokenHasAdmin =
-    tokenClaims.admin === true && (tokenClaims.role == null || tokenClaims.role === "admin");
+    tokenClaims.admin === true && tokenClaims.role === "admin";
   if (!tokenHasAdmin) {
     throw new ApiError("permission-denied", "Administrator permission is required.");
   }
@@ -69,7 +69,7 @@ export async function requireVerifiedAdmin({ auth, identityClient, firestoreClie
 
   const liveClaims = userRecord.customClaims || {};
   const liveHasAdmin =
-    liveClaims.admin === true && (liveClaims.role == null || liveClaims.role === "admin");
+    liveClaims.admin === true && liveClaims.role === "admin";
   if (!liveHasAdmin) {
     throw new ApiError(
       "permission-denied",
