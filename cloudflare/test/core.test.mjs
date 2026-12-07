@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 
-import workerApp from "../src/index.mjs";
+import workerApp, { readJsonBody } from "../src/index.mjs";
 import {
   AUTHORIZED_ADMIN_EMAIL,
   AUTHORIZED_ADMIN_UID,
@@ -402,6 +402,54 @@ test("requireVerifiedAdmin enforces UID + email + claims + revocation + /usernam
     }),
     { code: "permission-denied" }
   );
+});
+
+test("readJsonBody enforces a streaming UTF-8 byte limit for unknown-length requests", async () => {
+  const encoder = new TextEncoder();
+  const makeStreamRequest = (chunks) => {
+    let index = 0;
+    const body = new ReadableStream({
+      pull(controller) {
+        if (index >= chunks.length) {
+          controller.close();
+        } else {
+          controller.enqueue(chunks[index++]);
+        }
+      },
+    });
+    return new Request("https://api.example.com/api/v1/test", {
+      method: "POST",
+      body,
+      duplex: "half",
+    });
+  };
+
+  const validBytes = encoder.encode(JSON.stringify({ title: "မြန်မာစာ" }));
+  const valid = makeStreamRequest([validBytes.slice(0, 7), validBytes.slice(7)]);
+  assert.deepEqual(await readJsonBody(valid), { title: "မြန်မာစာ" });
+
+  // More than 1 MiB of UTF-8 data, but fewer than 1 MiB of JS UTF-16 code units.
+  const multibytePayload = encoder.encode(JSON.stringify({ value: "漢".repeat(349526) }));
+  assert.ok(multibytePayload.byteLength > 1024 * 1024);
+  const multibyteRequest = makeStreamRequest([
+    multibytePayload.slice(0, 300000),
+    multibytePayload.slice(300000),
+  ]);
+  await assert.rejects(readJsonBody(multibyteRequest), {
+    code: "invalid-argument",
+    message: "Request body exceeds maximum allowed size.",
+  });
+
+  // Chunked payloads without Content-Length are also capped during stream consumption.
+  const oversizedChunked = makeStreamRequest([
+    encoder.encode('{"value":"'),
+    encoder.encode("x".repeat(1024 * 1024)),
+    encoder.encode('"}'),
+  ]);
+  await assert.rejects(readJsonBody(oversizedChunked), {
+    code: "invalid-argument",
+    message: "Request body exceeds maximum allowed size.",
+  });
 });
 
 test("Worker entrypoint health route and strict App Check enforcement behave correctly", async () => {
