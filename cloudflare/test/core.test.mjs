@@ -369,6 +369,33 @@ test("requireVerifiedAdmin enforces UID + email + claims + revocation + /usernam
 
   await assert.rejects(
     requireVerifiedAdmin({
+      auth: { ...validAuth, token: { ...validAuth.token, role: undefined } },
+      identityClient: mockIdentity,
+      firestoreClient: mockFirestore,
+    }),
+    { code: "permission-denied" }
+  );
+
+  await assert.rejects(
+    requireVerifiedAdmin({
+      auth: validAuth,
+      identityClient: {
+        getUser: async () => ({
+          uid: AUTHORIZED_ADMIN_UID,
+          email: AUTHORIZED_ADMIN_EMAIL,
+          emailVerified: true,
+          disabled: false,
+          validSince: 900,
+          customClaims: { admin: true },
+        }),
+      },
+      firestoreClient: mockFirestore,
+    }),
+    { code: "permission-denied" }
+  );
+
+  await assert.rejects(
+    requireVerifiedAdmin({
       auth: { ...validAuth, token: { ...validAuth.token, auth_time: 800 } },
       identityClient: mockIdentity,
       firestoreClient: mockFirestore,
